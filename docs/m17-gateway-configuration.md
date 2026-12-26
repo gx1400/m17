@@ -108,6 +108,19 @@ MQTT is off unless `Enable` is set, and the gateway needs no broker otherwise. T
 
 A value outside these ranges is a configuration error when `Enable` is on. The gateway starts even if the broker can't be reached, and keeps trying in the background. While it's unreachable, messages wait in a small queue, and once that's full the newest are dropped.
 
+## [Control]
+
+The local control service, which links, relinks and unlinks the reflector while the gateway runs; see [m17-gateway-control.md](m17-gateway-control.md). Every key is optional.
+
+| Key | Default | Values | What it does |
+|---|---|---|---|
+| `Enable` | `false` | Boolean | Run the control service. |
+| `Socket` | `/run/m17-gateway/control.sock` | An absolute path | The Unix socket it listens on. Its directory must exist and be writable by the gateway (the packaged service has systemd create `/run/m17-gateway`). A socket left there by a gateway that didn't stop cleanly is replaced; anything else at the path is an error. |
+| `Group` | empty: the gateway's own | A group name | The socket's group. The package sets `m17-gateway-control`. A group that doesn't exist is a configuration error. |
+| `Mode` | `0660` | Octal permissions | The socket's mode. Whoever can open the socket can change the link. |
+
+If the service can't start (the directory is missing, say), the gateway logs an error and runs without it.
+
 ## [Modem]
 
 `Type` selects the modem; the other keys apply to one modem type each.
@@ -182,5 +195,6 @@ No `[Modem]` keys. Symbols are read from standard input and written to standard 
 | `-config FILE` | The configuration file (default `./gateway.ini`). |
 | `-check-config` | Check the configuration file and exit, without opening the modem, the network or the dashboard log. Prints one problem per line, `error: ` or `warning: ` then the message, and exits 1 if there are errors. Errors are what would stop the gateway starting, including the modem's own settings and a reflector missing from the host files; warnings are settings it would ignore, such as a mistyped key. |
 | `-reset` | Reset the modem and exit. |
+| `-ctl COMMAND`, `-socket PATH`, `-now` | Send a command to the running gateway's control service and exit; see [m17-gateway-control.md](m17-gateway-control.md#from-the-shell). |
 | `-in FILE`, `-out FILE` | Symbol input and output for the `dummy` modem (default standard input and output). |
 | `-h` | List the options. |

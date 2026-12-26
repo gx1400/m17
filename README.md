@@ -40,6 +40,8 @@ Usage of gateway:
     	Check the configuration file and exit: one problem per line, exit status 1 if it has errors
   -config string
     	Configuration file (default "./gateway.ini")
+  -ctl
+    	Send a command to the running gateway's control service and exit: status, reflectors [filter], link <reflector> [module], unlink, wait (see docs/m17-gateway-control.md)
   -h	Print arguments
   -in string
     	M17 symbol input (default stdin)
@@ -50,6 +52,10 @@ Usage of gateway:
 #### Configuration
 
 By default, the gateway looks for configuration in `gateway.ini` in the working directory. [`cmd/m17-gateway/packaging/m17-gateway.ini.sample`](cmd/m17-gateway/packaging/m17-gateway.ini.sample) is a starting point, and [docs/m17-gateway-configuration.md](docs/m17-gateway-configuration.md) describes every setting.
+
+#### Changing the reflector while it runs
+
+With `[Control] Enable=true`, a local program can link, relink and unlink the reflector without restarting the gateway, for example `m17-gateway -ctl link M17-M17 C`. See [docs/m17-gateway-control.md](docs/m17-gateway-control.md).
 
 #### Radio Commands
 

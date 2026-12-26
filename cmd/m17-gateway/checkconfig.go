@@ -19,6 +19,7 @@ var knownKeys = map[string][]string{
 	"Reflector": {"HostFile", "OverrideHostFile", "Name", "Module", "AnnounceLinks"},
 	"Log":       {"Level", "Path", "Root"},
 	"MQTT":      {"Enable", "Host", "Port", "Auth", "Username", "Password", "Keepalive", "Name", "LogLevel"},
+	"Control":   {"Enable", "Socket", "Group", "Mode"},
 	"Modem":     modem.ConfigKeys(),
 }
 

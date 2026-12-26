@@ -59,6 +59,7 @@ type config struct {
 	audioDir         string
 	announceLinks    bool
 	mqtt             *mqttstatus.Publisher // nil when [MQTT] Enable is off
+	control          controlConfig         // [Control]
 }
 
 // keyErr names a [Radio] key in its parse error; nil stays nil.
@@ -210,6 +211,7 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 	}
 
 	mqttPub, mqttErr := loadMQTT(cfg)
+	control, controlErr := parseControl(cfg, check)
 
 	// The modem's own settings, which it otherwise checks when it opens
 	var modemErr error
@@ -260,6 +262,7 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 		reflectorHostfileErr,
 		reflectorOverrideHostfileErr,
 		mqttErr,
+		controlErr,
 		modemErr,
 	)
 
@@ -294,6 +297,7 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 		audioDir:         audioDir,
 		announceLinks:    announceLinks,
 		mqtt:             mqttPub,
+		control:          control,
 	}, err
 }
 
@@ -303,6 +307,9 @@ var (
 	configFile *string = flag.String("config", "./gateway.ini", "Configuration file")
 	reset      *bool   = flag.Bool("reset", false, "Reset modem and exit")
 	checkArg   *bool   = flag.Bool("check-config", false, "Check the configuration file and exit: one problem per line, exit status 1 if it has errors")
+	ctlArg     *bool   = flag.Bool("ctl", false, "Send a command to the running gateway's control service and exit: status, reflectors [filter], link <reflector> [module], unlink, wait (see docs/m17-gateway-control.md)")
+	socketArg  *string = flag.String("socket", "", "Control socket for -ctl (default: [Control] Socket in -config, else "+defaultControlSocket+")")
+	nowArg     *bool   = flag.Bool("now", false, "With -ctl link or unlink: change the link now, even during a transmission")
 	helpArg    *bool   = flag.Bool("h", false, "Print arguments")
 )
 
@@ -317,6 +324,9 @@ func main() {
 	}
 	if *checkArg {
 		os.Exit(checkConfig(*configFile, os.Stdout))
+	}
+	if *ctlArg {
+		os.Exit(runCtl(ctlSocket(*socketArg, *configFile), *nowArg, flag.Args(), os.Stdout, os.Stderr))
 	}
 	cfg, err := loadConfig(*configFile, *inArg, *outArg)
 	if err != nil {
@@ -379,6 +389,11 @@ func main() {
 		log.Fatalf("[ERROR] Error creating Gateway: %v", err)
 	}
 	defer g.Close()
+	cs, err := startControl(g, cfg.control)
+	if err != nil {
+		log.Printf("[ERROR] Control service not started: %v", err)
+	}
+	defer cs.Close() // before g.Close (deferred earlier)
 	g.Run()
 }
 

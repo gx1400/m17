@@ -61,6 +61,15 @@ Level=INFO
 ; Lowest log level sent to <Name>/log: NONE, ERROR, WARN, INFO or DEBUG
 ;LogLevel=INFO
 
+[Control]
+; Link, relink and unlink the reflector while the gateway runs, from this
+; machine only (see docs/m17-gateway-control.md): m17-gateway -ctl status
+;Enable=false
+;Socket=/run/m17-gateway/control.sock
+; Members of this group may use it
+;Group=m17-gateway-control
+;Mode=0660
+
 [Modem]
 ; Change Type to mmdvm or sx1255 for MMDVM or SX1255 hardware
 Type=cc1200

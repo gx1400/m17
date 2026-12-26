@@ -32,9 +32,9 @@ type linkRequest struct {
 
 // linkResult is how the latest applied request ended.
 type linkResult struct {
-	ID    uint64 `json:"id"`
-	Error string `json:"error,omitempty"`
-	At    time.Time
+	ID    uint64    `json:"id"`
+	Error string    `json:"error,omitempty"`
+	At    time.Time `json:"at"`
 }
 
 // linkControl holds the requests. The zero value is ready to use.

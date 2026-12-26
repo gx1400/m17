@@ -1,6 +1,6 @@
 # Local control service for m17-gateway: proposal
 
-**Status:** proposal, for discussion on branch `control-service`. Nothing here is implemented yet. Names, paths and payloads are suggestions; the requirements are what matter.
+**Status:** implemented on branch `control-service` (phases 1 to 3); [m17-gateway-control.md](m17-gateway-control.md) documents the result. Phase 4 (reload) is not done. Decisions taken while implementing are at the end.
 
 ## Problem
 
@@ -129,3 +129,17 @@ FerroSpot runs m17-gateway in its container and offers M17 link control today as
 - show outcomes through the MQTT `link` events it already reads.
 
 That is the end-to-end check: link, relink and unlink from a web UI, with the dashboard's link card updating from the gateway's own status.
+
+## Decisions taken while implementing
+
+Each took the simpler choice and is easy to revisit.
+
+1. **Immediate changes are allowed** (`when: now`), off by default (open question 1).
+2. **No separate timeout for a held change.** "Busy" is judged from timers, not the gateway state: a local RF frame within `RXHoldoff`, a reflector stream (which times out after a second without frames), or the gateway's own voice. A missed EOT can't hold a change forever (question 2).
+3. **Host files are re-read when they change on disk**, checked when a reflector is looked up or listed; a file that can't be read keeps its last good copy (question 3).
+4. **The reason is `remote`**, as reserved in `docs/mqtt-design.md` (question 4). A switch reports `unlinked`/`remote` for the old link, then `linking`/`remote` and the usual `established` for the new one; `dashboard.log` gets Disconnect and Connect. A replaced client's own events are ignored, so its close isn't reported as the gateway stopping.
+5. **One socket**, with owner, group and mode from `[Control]` (question 5). A read-only socket can come later if a dashboard needs it.
+6. **The client is an atomic pointer**, read once per use; one goroutine applies requests, so changes never interleave.
+7. **Asking for the link the gateway already has changes nothing**, so a dashboard can send its whole state without causing a relink.
+8. **An unlink is announced** ("… is unlinked"), and a new link is announced even when the old one ended with the same event.
+

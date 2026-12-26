@@ -9,6 +9,9 @@ User=m17-gateway
 Group=m17-gateway
 WorkingDirectory=/opt/m17/m17-gateway
 ExecStart=/opt/m17/m17-gateway/m17-gateway -config /etc/m17-gateway.ini
+# /run/m17-gateway, for the control socket ([Control] in the ini)
+RuntimeDirectory=m17-gateway
+RuntimeDirectoryMode=0755
 Restart=on-failure
 RestartSec=10
 StandardOutput=journal

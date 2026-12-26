@@ -7,7 +7,7 @@ You can test the gateway, and ask what it's linked to, from your radio. Set the 
 | `/ECHO` or `#ECHO` | Records your transmission and plays it back when you stop. | Sends your message back to you. |
 | `/INFO` or `#INFO` | Says "You're listening to", the gateway's callsign, and then "is linked to" or "is linking to" (the link isn't up, and the gateway is trying) and the reflector and module, or "is not linked". If that's because the reflector refused the link, it says so. | Replies `N1ADJ G is linked to M17-M17 C`, `N1ADJ G is not linked; trying to link to M17-M17 C`, `N1ADJ G is not linked; M17-M17 C refused the link` or `N1ADJ G is not linked to a reflector`, with your gateway's callsign and reflector. What you write in the message doesn't matter. |
 
-There are no other commands. In particular, you can't link or unlink a reflector from the radio: set it in the [`[Reflector]` section](m17-gateway-configuration.md) of the configuration file.
+There are no other commands. In particular, you can't link or unlink a reflector from the radio: set it in the [`[Reflector]` section](m17-gateway-configuration.md) of the configuration file, or change it while the gateway runs through the [control service](m17-gateway-control.md).
 
 ## Link announcements
 
