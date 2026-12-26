@@ -54,6 +54,8 @@ type config struct {
 	symbolsOut       *os.File
 	hostfile         *inet.Hostfile
 	overrideHostfile *inet.Hostfile
+	hostfilePath     string
+	overridePath     string
 	audioDir         string
 	announceLinks    bool
 	mqtt             *mqttstatus.Publisher // nil when [MQTT] Enable is off
@@ -287,6 +289,8 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 		dashboardLogger:  dashboardLogger,
 		hostfile:         reflectorHostfile,
 		overrideHostfile: reflectorOverrideHostfile,
+		hostfilePath:     hostFile,
+		overridePath:     overrideHostFile,
 		audioDir:         audioDir,
 		announceLinks:    announceLinks,
 		mqtt:             mqttPub,
@@ -428,6 +432,12 @@ type Gateway struct {
 	out              *os.File
 	inetClient       atomic.Pointer[inet.Client] // the current link; nil for none (link.go)
 	linkSetMu        sync.Mutex                  // serialises link changes (link.go)
+	lc               linkControl                 // link changes asked for while running (linkctl.go)
+	hostfilePath     string                      // [Reflector] HostFile, re-read when it changes
+	overridePath     string                      // [Reflector] OverrideHostFile, likewise
+	hostsMutex       sync.Mutex                  // guards the host files and their stamps
+	hostfileStamp    fileStamp
+	overrideStamp    fileStamp
 	duplex           bool
 	done             bool
 	rep              reporter // dashboard.log and MQTT
@@ -510,6 +520,7 @@ func NewGateway(cfg config, modem modem.Modem) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
+	g.setHostfiles(cfg.hostfilePath, cfg.overridePath)
 	if err := g.setLink(g.Name, g.Module, reasonStartup); err != nil {
 		return nil, err
 	}
@@ -880,6 +891,7 @@ func (g *Gateway) Run() {
 	)
 	g.modem.StartDecoding(d.DecodeFrame)
 	g.startAnnouncing()
+	go g.runLinkRequests()
 	// Run until we're terminated then clean up
 	log.Print("[INFO] Gateway running")
 	// wait for a close signal then clean up
@@ -896,6 +908,7 @@ func (g *Gateway) Run() {
 
 func (g *Gateway) Close() {
 	g.done = true
+	g.stopLinkRequests()
 	g.report().stopping()
 	if c := g.inetClient.Load(); c != nil {
 		c.Close()

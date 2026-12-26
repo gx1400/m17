@@ -455,6 +455,14 @@ func (r *Client) Legacy() bool {
 	return r.kind == reflectorLegacy
 }
 
+// Kind reports whether the probe has found out what kind of reflector this
+// is (known), and if so whether it is a legacy one.
+func (r *Client) Kind() (known, legacy bool) {
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+	return r.kind != reflectorUnknown, r.kind == reflectorLegacy
+}
+
 // startProbe sends the reflector a new Probe. A current reflector sends
 // it back; a legacy one does not.
 func (r *Client) startProbe() {

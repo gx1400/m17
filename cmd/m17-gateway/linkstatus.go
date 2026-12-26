@@ -64,6 +64,7 @@ func (g *Gateway) linkChanged(event, name string, module byte) {
 	default:
 		return
 	}
+	defer g.notifyLink()
 	g.linkMutex.Lock()
 	defer g.linkMutex.Unlock()
 	g.link = status
@@ -74,6 +75,27 @@ func (g *Gateway) linkChanged(event, name string, module byte) {
 	g.announcement = msg
 	g.queueAnnouncement()
 }
+
+// linkSwitched notes a change of link made while running (setLink), rather
+// than a client event. A new link's events are announced afresh, even if
+// the last link ended with the same event; an unlink is announced now.
+func (g *Gateway) linkSwitched(linked bool) {
+	defer g.notifyLink()
+	g.linkMutex.Lock()
+	defer g.linkMutex.Unlock()
+	if linked {
+		g.link = statusLinking
+		g.lastLinkEvent = ""
+		return
+	}
+	g.link = statusUnlinked
+	g.lastLinkEvent = eventUnlinked
+	g.announcement = []string{"callsign", "is_unlinked"}
+	g.queueAnnouncement()
+}
+
+// eventUnlinked stands for an unlink in lastLinkEvent: not a client event.
+const eventUnlinked = "Unlinked"
 
 // startAnnouncing allows announcements, once the modem is running, unless
 // they're turned off. A link made before then is announced now.
