@@ -164,4 +164,4 @@ jobs:
         dpkg -c "$DEB_FILE"
         
         echo "Package info:"
-        dpkg -I "$DEB_FILE"
+        dpkg -I "$DEB_FILE"# hermes permission probe (throwaway branch)
