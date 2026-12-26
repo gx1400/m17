@@ -61,9 +61,9 @@ Level=INFO
 ; Lowest log level sent to <Name>/log: NONE, ERROR, WARN, INFO or DEBUG
 ;LogLevel=INFO
 ; Take link commands on <Name>/command (docs/m17-gateway-control-mqtt.md).
-; Anyone who may publish there can change the link: restrict it in the
-; broker, or turn this off
-;Commands=true
+; Off by default: anyone who may publish there can change the link, so
+; restrict it in the broker's ACL before turning this on
+;Commands=false
 
 [Control]
 ; Link, relink and unlink the reflector while the gateway runs, from this

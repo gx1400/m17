@@ -212,7 +212,9 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 	}
 
 	mqttPub, mqttErr := loadMQTT(cfg)
-	mqttCommands, mqttCommandsErr := true, error(nil)
+	// Off by default, unlike MMDVMHost: an upgrade mustn't give an existing
+	// MQTT setup a way to change the link (docs/control-service.md#defaults)
+	mqttCommands, mqttCommandsErr := false, error(nil)
 	if k := cfg.Section("MQTT").Key("Commands"); k.String() != "" {
 		mqttCommands, mqttCommandsErr = k.Bool()
 		mqttCommandsErr = keyErr("MQTT Commands", mqttCommandsErr)

@@ -103,7 +103,7 @@ Status over MQTT, in the format MMDVMHost and G4KLX's gateway programs use. [mqt
 | `Keepalive` | `60` | Seconds, at least 5 | How often the connection is checked. |
 | `Name` | `m17-gateway` | Text without `/`, `#` or `+` | The topic prefix: events on `<Name>/json`, log lines on `<Name>/log`, current state (retained) on `<Name>/state/<type>`. |
 | `LogLevel` | `INFO` | `NONE`, `ERROR`, `WARN`, `INFO` or `DEBUG` | The lowest level sent to `<Name>/log`. It's separate from `[Log] Level`. |
-| `Commands` | `true` | Boolean | Take link commands on `<Name>/command` while MQTT is on, answering on `<Name>/response`; see [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md). Anyone who may publish to that topic can change the link, so restrict it in the broker, or set `false`. |
+| `Commands` | `false` | Boolean | Take link commands on `<Name>/command` while MQTT is on, answering on `<Name>/response`; see [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md). Anyone who may publish to that topic can change the link, so restrict it in the broker before setting `true`. |
 
 MQTT is off unless `Enable` is set, and the gateway needs no broker otherwise. To use it on Raspberry Pi OS, install a broker (`sudo apt install mosquitto`, which listens on localhost), set `Enable=true` and restart the gateway. m17-hotspot-os runs Mosquitto and turns it on.
 

@@ -160,23 +160,30 @@ func TestMQTTAndSocketAgree(t *testing.T) {
 		{"link M17-BBB 9", `{"reflector":"M17-BBB","module":"9"}`},
 	} {
 		_, sv := call(t, c, "PUT", "/v1/link", tc.body)
-		mv := h.send(t, tc.mqtt)
 		se, _ := sv["error"].(map[string]any)
-		me, _ := mv["error"].(map[string]any)
-		if se["code"] != me["code"] || se["message"] != me["message"] {
-			t.Errorf("%s: socket %v, MQTT %v", tc.mqtt, se, me)
+		// T8: an id on the MQTT side changes neither code nor message
+		for _, suffix := range []string{"", " #agree-1"} {
+			h.mc.handle([]byte(tc.mqtt + suffix))
+			var mv map[string]any
+			if err := json.Unmarshal(h.sent[len(h.sent)-1], &mv); err != nil {
+				t.Fatal(err)
+			}
+			me, _ := mv["error"].(map[string]any)
+			if se["code"] != me["code"] || se["message"] != me["message"] || mv["command"] != tc.mqtt {
+				t.Errorf("%s%s: socket %v, MQTT %v", tc.mqtt, suffix, se, mv)
+			}
 		}
 	}
 }
 
-// TestMQTTCommandsConfig: [MQTT] Commands is on by default.
+// TestMQTTCommandsConfig: [MQTT] Commands is off by default.
 func TestMQTTCommandsConfig(t *testing.T) {
 	for _, tc := range []struct {
 		extra string
 		want  bool
 		bad   bool
 	}{
-		{"", true, false},
+		{"", false, false},
 		{"Commands=false\n", false, false},
 		{"Commands=true\n", true, false},
 		{"Commands=perhaps\n", false, true},

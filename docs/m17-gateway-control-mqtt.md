@@ -4,11 +4,11 @@ The [control interface](m17-gateway-control.md) over MQTT, the way MMDVMHost and
 
 ## Turning it on and off
 
-MQTT commands are on whenever MQTT is (`[MQTT] Enable=true`; MQTT itself is off by default). To keep publishing status but take no commands, set `[MQTT] Commands=false`.
+MQTT commands are off by default, even with MQTT on. To take commands, set `[MQTT] Commands=true` as well as `[MQTT] Enable=true`, and restrict the broker first (below). This differs from MMDVMHost on purpose: an upgrade shouldn't give existing MQTT setups a way to change the link that nobody turned on ([control-service.md](control-service.md#defaults)).
 
 | `[MQTT]` key | Default | What it does |
 |---|---|---|
-| `Commands` | `true` | Listen on `<Name>/command` while MQTT is on |
+| `Commands` | `false` | Listen on `<Name>/command` while MQTT is on |
 
 The gateway subscribes again whenever it reconnects to the broker, so commands keep working after a broker restart.
 
@@ -26,11 +26,13 @@ topic read m17-gateway/#
 topic write m17-gateway/command
 ```
 
-If you can't restrict the broker, set `Commands=false` and use the [Unix socket](m17-gateway-control-socket.md).
+If you can't restrict the broker, leave `Commands` off and use the [Unix socket](m17-gateway-control-socket.md).
+
+The gateway can't tell who published a command: MQTT 3.1.1 doesn't pass the sender on to subscribers, so its log says only `from MQTT`. The broker's ACL decides who may send commands, and the broker's own log records who did.
 
 ## Commands
 
-One command per message, words separated by spaces, the command word in any case:
+One command per message, words separated by spaces, the command word in any case. Any command may end with an optional id, `#<id>`, described under [Matching answers to commands](#matching-answers-to-commands):
 
 | Command | Operation |
 |---|---|
@@ -40,7 +42,7 @@ One command per message, words separated by spaces, the command word in any case
 | `reflectors [filter]` | reflectors, e.g. `reflectors M17-` |
 
 ```
-mosquitto_pub -t m17-gateway/command -m 'link M17-M17 C'
+mosquitto_pub -t m17-gateway/command -m 'link M17-M17 C #dash-42'
 mosquitto_sub -v -t m17-gateway/response -t m17-gateway/json
 ```
 
@@ -56,6 +58,23 @@ Each command gets one message on `<Name>/response`, not retained:
 ```
 
 `command` is the command answered, `result` the answer as described in the [control interface](m17-gateway-control.md#answers), and `error` a refusal. An unknown command, or the wrong arguments, is `bad_request`, and its message lists the commands.
+
+### Matching answers to commands
+
+Every answer goes to the same `<Name>/response` topic, so two controllers sending commands at the same time can't tell whose answer is whose from the topic alone. To match them up, end a command with `#<id>`: one to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, chosen by the sender. The answer then carries the same id:
+
+```
+link M17-M17 C #dash-42
+{"id": "dash-42", "command": "link M17-M17 C", "ok": true, "result": {…}}
+```
+
+- The id is optional. A command without one gets an answer without an `id` field, so plain MMDVMHost-style commands work unchanged.
+- The id is only ever the last word, and only if it starts with `#`. Reflector names, modules and filters never contain `#`.
+- A badly formed id (empty, too long, other characters) is refused as `bad_request` and nothing changes. The answer echoes no id then, because the gateway can't trust it.
+- The gateway doesn't check that ids are unique; use a fresh one per command. It logs the id with the request (`from MQTT #dash-42`), so a log line can be matched to the sender's own records.
+- The `request.id` in a link or unlink answer is a different number: the gateway's own count of link requests.
+
+MQTT v5 has a standard way to do this (Correlation Data and a Response Topic), but it needs a v5 broker and a different client library, so the gateway uses the id suffix, which works with any broker. Moving to v5 properties is possible later without dropping the suffix.
 
 ## Messages that are ignored
 
