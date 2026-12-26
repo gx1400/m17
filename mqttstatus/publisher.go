@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,13 @@ type Publisher struct {
 	mu        sync.Mutex
 	onConnect func()
 	connects  int
+	subs      []subscription // subscribed again on every connection
+}
+
+// subscription is a topic under <Name>/ the publisher listens on.
+type subscription struct {
+	topic   string // the full topic
+	handler func(payload []byte)
 }
 
 // New creates a Publisher. Nothing is sent until Start.
@@ -116,7 +124,13 @@ func New(cfg Config) (*Publisher, error) {
 			p.connects++
 			f := p.onConnect
 			reconnect := p.connects > 1
+			subs := slices.Clone(p.subs)
 			p.mu.Unlock()
+			// A clean session forgets subscriptions, so each connection
+			// subscribes again. Not here: the handler mustn't block.
+			if len(subs) > 0 {
+				go p.subscribe(subs)
+			}
 			// The first time, the queue still holds everything published
 			// so far. After a reconnection the broker may have restarted
 			// and consumers may be new, so the state goes out again.
@@ -154,6 +168,57 @@ func (p *Publisher) OnConnect(f func()) {
 	p.mu.Lock()
 	p.onConnect = f
 	p.mu.Unlock()
+}
+
+// maxCommandLen bounds a message received on a subscribed topic; longer
+// ones are dropped.
+const maxCommandLen = 4096
+
+// Subscribe has the publisher listen on <Name>/<suffix> and call handler
+// with each message's payload, in a goroutine of its own per message. It
+// may be called before or after Start. Retained messages are ignored: a
+// command left retained on the broker would otherwise be acted on again at
+// every connection.
+func (p *Publisher) Subscribe(suffix string, handler func(payload []byte)) {
+	s := subscription{topic: p.cfg.Name + "/" + suffix, handler: handler}
+	p.mu.Lock()
+	p.subs = append(p.subs, s)
+	p.mu.Unlock()
+	// Already connected: the connect handler has run without it.
+	// Subscribing twice to a topic is harmless.
+	if p.client.IsConnected() {
+		go p.subscribe([]subscription{s})
+	}
+}
+
+func (p *Publisher) subscribe(subs []subscription) {
+	for _, s := range subs {
+		h := s.handler
+		topic := s.topic
+		t := p.client.Subscribe(topic, qos, func(_ mqtt.Client, m mqtt.Message) {
+			switch {
+			case m.Retained():
+				log.Printf("[WARN] MQTT: ignoring a retained message on %s; publish commands without retain", topic)
+			case len(m.Payload()) > maxCommandLen:
+				log.Printf("[WARN] MQTT: ignoring a %d-byte message on %s (at most %d)", len(m.Payload()), topic, maxCommandLen)
+			default:
+				go h(slices.Clone(m.Payload()))
+			}
+		})
+		if !t.WaitTimeout(10*time.Second) || t.Error() != nil {
+			log.Printf("[WARN] MQTT: couldn't subscribe to %s: %v", topic, t.Error())
+			continue
+		}
+		log.Printf("[INFO] MQTT: listening for commands on %s", topic)
+	}
+}
+
+// Publish publishes payload on <Name>/<suffix>, not retained.
+func (p *Publisher) Publish(suffix string, payload []byte) {
+	if p == nil {
+		return
+	}
+	p.enqueue(message{topic: p.cfg.Name + "/" + suffix, payload: payload})
 }
 
 // Start connects in the background and starts sending. It doesn't wait

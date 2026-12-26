@@ -206,20 +206,15 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: msg}})
 }
 
-// statusAnswer is GET /v1/status's answer.
-type statusAnswer struct {
-	Callsign string `json:"callsign"`
-	linkState
-}
+func (cs *controlServer) status() statusAnswer { return cs.g.ctlStatus() }
 
-// linkAnswer is the answer to a link change.
-type linkAnswer struct {
-	Request linkRequest  `json:"request"`
-	Status  statusAnswer `json:"status"`
-}
-
-func (cs *controlServer) status() statusAnswer {
-	return statusAnswer{Callsign: cs.g.callsign, linkState: cs.g.linkSnapshot()}
+// writeAnswer answers an accepted change, or its refusal.
+func writeAnswer(w http.ResponseWriter, a linkAnswer, e *ctlError) {
+	if e != nil {
+		writeError(w, e.Status, e.Code, e.Message)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, a)
 }
 
 func (cs *controlServer) handler() http.Handler {
@@ -244,18 +239,7 @@ func (cs *controlServer) handler() http.Handler {
 }
 
 func (cs *controlServer) listReflectors(w http.ResponseWriter, r *http.Request) {
-	q := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("q")))
-	list := cs.g.reflectors()
-	if q != "" {
-		kept := list[:0]
-		for _, refl := range list {
-			if strings.Contains(strings.ToUpper(refl.Name), q) {
-				kept = append(kept, refl)
-			}
-		}
-		list = kept
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"reflectors": list})
+	writeJSON(w, http.StatusOK, map[string]any{"reflectors": cs.g.ctlReflectors(r.URL.Query().Get("q"))})
 }
 
 // parseWhen reads "idle" (the default) or "now".
@@ -285,9 +269,7 @@ func (cs *controlServer) putLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "the body must be one JSON object: {\"reflector\", \"module\", \"when\"}: "+err.Error())
 		return
 	}
-	body.Reflector = strings.ToUpper(strings.TrimSpace(body.Reflector))
-	body.Module = strings.ToUpper(strings.TrimSpace(body.Module))
-	if body.Reflector == "" {
+	if strings.TrimSpace(body.Reflector) == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "reflector is required; to unlink, use DELETE /v1/link")
 		return
 	}
@@ -296,7 +278,8 @@ func (cs *controlServer) putLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "when must be \"idle\" or \"now\"")
 		return
 	}
-	cs.request(w, r, body.Reflector, body.Module, now)
+	a, e := cs.g.ctlLink(body.Reflector, body.Module, now, "the control socket, "+peer(r))
+	writeAnswer(w, a, e)
 }
 
 func (cs *controlServer) deleteLink(w http.ResponseWriter, r *http.Request) {
@@ -305,34 +288,8 @@ func (cs *controlServer) deleteLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "when must be \"idle\" or \"now\"")
 		return
 	}
-	cs.request(w, r, "", "", now)
-}
-
-func (cs *controlServer) request(w http.ResponseWriter, r *http.Request, name, module string, now bool) {
-	what := "unlink"
-	if name != "" {
-		what = "link to " + reflectorName(name, moduleByte(module))
-	}
-	when := "when idle"
-	if now {
-		when = "now"
-	}
-	req, err := cs.g.requestLink(name, module, now, reasonRemote)
-	switch {
-	case errors.Is(err, errUnknownReflector):
-		log.Printf("[INFO] Control: refused %s from %s: not in the host files", what, peer(r))
-		writeError(w, http.StatusNotFound, "unknown_reflector", fmt.Sprintf("%s isn't in the host files", name))
-		return
-	case errors.Is(err, errBadReflector):
-		log.Printf("[INFO] Control: refused %s from %s: bad name or module", what, peer(r))
-		writeError(w, http.StatusBadRequest, "bad_reflector", fmt.Sprintf("%q module %q isn't a valid reflector name and module (A-Z)", name, module))
-		return
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, "failed", err.Error())
-		return
-	}
-	log.Printf("[INFO] Control: request %d, %s %s, from %s", req.ID, what, when, peer(r))
-	writeJSON(w, http.StatusAccepted, linkAnswer{Request: req, Status: cs.status()})
+	a, e := cs.g.ctlUnlink(now, "the control socket, "+peer(r))
+	writeAnswer(w, a, e)
 }
 
 // waitLink answers once no change is under way, or after ?wait= (default

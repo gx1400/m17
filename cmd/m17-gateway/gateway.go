@@ -59,6 +59,7 @@ type config struct {
 	audioDir         string
 	announceLinks    bool
 	mqtt             *mqttstatus.Publisher // nil when [MQTT] Enable is off
+	mqttCommands     bool                  // [MQTT] Commands: listen on <Name>/command
 	control          controlConfig         // [Control]
 }
 
@@ -211,6 +212,11 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 	}
 
 	mqttPub, mqttErr := loadMQTT(cfg)
+	mqttCommands, mqttCommandsErr := true, error(nil)
+	if k := cfg.Section("MQTT").Key("Commands"); k.String() != "" {
+		mqttCommands, mqttCommandsErr = k.Bool()
+		mqttCommandsErr = keyErr("MQTT Commands", mqttCommandsErr)
+	}
 	control, controlErr := parseControl(cfg, check)
 
 	// The modem's own settings, which it otherwise checks when it opens
@@ -262,6 +268,7 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 		reflectorHostfileErr,
 		reflectorOverrideHostfileErr,
 		mqttErr,
+		mqttCommandsErr,
 		controlErr,
 		modemErr,
 	)
@@ -297,6 +304,7 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
 		audioDir:         audioDir,
 		announceLinks:    announceLinks,
 		mqtt:             mqttPub,
+		mqttCommands:     mqttCommands,
 		control:          control,
 	}, err
 }
@@ -389,6 +397,7 @@ func main() {
 		log.Fatalf("[ERROR] Error creating Gateway: %v", err)
 	}
 	defer g.Close()
+	startMQTTCommands(g, cfg)
 	cs, err := startControl(g, cfg.control)
 	if err != nil {
 		log.Printf("[ERROR] Control service not started: %v", err)
