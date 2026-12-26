@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -87,14 +88,20 @@ func startControl(g *Gateway, c controlConfig) (*controlServer, error) {
 	if err := removeStaleSocket(c.socket); err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("unix", c.socket)
+	// Made under a temporary name, given its group and mode, then renamed
+	// into place, so that the socket is never reachable with the mode the
+	// umask would give it.
+	tmp := fmt.Sprintf("%s.%d.tmp", c.socket, os.Getpid())
+	os.Remove(tmp)
+	ln, err := net.Listen("unix", tmp)
 	if err != nil {
 		return nil, fmt.Errorf("control socket %s: %w", c.socket, err)
 	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false) // Close removes c.socket
 	cs := &controlServer{g: g, path: c.socket, ln: ln}
 	fail := func(err error) (*controlServer, error) {
 		ln.Close()
-		os.Remove(c.socket)
+		os.Remove(tmp)
 		return nil, err
 	}
 	if c.group != "" {
@@ -103,12 +110,15 @@ func startControl(g *Gateway, c controlConfig) (*controlServer, error) {
 			return fail(fmt.Errorf("control socket group %s: %w", c.group, err))
 		}
 		gid, _ := strconv.Atoi(grp.Gid)
-		if err := os.Chown(c.socket, -1, gid); err != nil {
+		if err := os.Chown(tmp, -1, gid); err != nil {
 			return fail(fmt.Errorf("control socket group %s: %w", c.group, err))
 		}
 	}
-	if err := os.Chmod(c.socket, c.mode); err != nil {
+	if err := os.Chmod(tmp, c.mode); err != nil {
 		return fail(fmt.Errorf("control socket mode: %w", err))
+	}
+	if err := os.Rename(tmp, c.socket); err != nil {
+		return fail(fmt.Errorf("control socket %s: %w", c.socket, err))
 	}
 	cs.srv = &http.Server{
 		Handler:           cs.handler(),
@@ -267,8 +277,12 @@ func (cs *controlServer) putLink(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "the body must be JSON: {\"reflector\", \"module\", \"when\"}: "+err.Error())
+	err := dec.Decode(&body)
+	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("data after the JSON object")
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "the body must be one JSON object: {\"reflector\", \"module\", \"when\"}: "+err.Error())
 		return
 	}
 	body.Reflector = strings.ToUpper(strings.TrimSpace(body.Reflector))

@@ -8,6 +8,7 @@ It's off by default. Turn it on in the [`[Control]` section](m17-gateway-configu
 
 - **Only the link.** Frequencies, the modem, the callsign and the rest still come from the configuration file and need a restart.
 - **Not saved.** `[Reflector]` stays the reflector the gateway links to when it starts. After a restart it links there again. To make a change last, edit the file as well.
+- **A local over stays with the reflector it started on.** If the link changes during it (with `now`), the rest of that over isn't sent to the new reflector.
 - **Calls aren't cut off.** A change asked for while a radio is transmitting, a reflector stream is being relayed, or the gateway is speaking (an echo, an announcement) waits until the channel is clear, then goes through. Ask for `now` to change at once.
 - **The last request wins.** A request made while another is still waiting replaces it.
 - **Mistakes change nothing.** A reflector that isn't in the host files, or a bad module, is refused at once, and the link stays as it was.
@@ -16,7 +17,7 @@ It's off by default. Turn it on in the [`[Control]` section](m17-gateway-configu
 
 ## Who may use it
 
-The service listens on a Unix socket, `/run/m17-gateway/control.sock` by default, and nowhere else: there's no network port. Whoever can open the socket can change the link, so the socket's owner, group and mode are the access control. The packaged service sets the group to `m17-gateway-control`, the group the package already lets start, stop and restart the service; add a user to it with `sudo usermod -aG m17-gateway-control <user>`. Each request is logged at INFO with the user and process that sent it.
+The service listens on a Unix socket, `/run/m17-gateway/control.sock` by default, and nowhere else: there's no network port. Whoever can open the socket can change the link, so the socket's owner, group and mode are the access control. The sample ini sets the group to `m17-gateway-control` (`[Control] Group`), the group the package already lets start, stop and restart the service, and the package puts the service user in it; add a user to it with `sudo usermod -aG m17-gateway-control <user>`. Each request is logged at INFO with the user and process that sent it.
 
 ## From the shell
 

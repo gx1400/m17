@@ -454,7 +454,7 @@ type Gateway struct {
 	hostfileStamp    fileStamp
 	overrideStamp    fileStamp
 	duplex           bool
-	done             bool
+	done             bool     // stopping: no more link changes; guarded by linkSetMu
 	rep              reporter // dashboard.log and MQTT
 	hostfile         *inet.Hostfile
 	overrideHostfile *inet.Hostfile
@@ -482,6 +482,7 @@ type Gateway struct {
 	ownReport       *ownReport   // the gateway's own transmission being reported as network voice
 	ownTX           atomic.Int32 // the gateway's own transmissions under way: announcements and echoes
 	rfToLegacy      bool         // the current RF stream is going to a legacy reflector
+	rfClient        *inet.Client // the client the current RF stream goes to; nil for none
 	rfDirectLogged  bool         // and a warning that it will probably be dropped was logged
 	rfHeld          bool         // the current RF stream's repeat is being held back
 	// The echo being recorded; only the decoder's goroutine uses it
@@ -740,7 +741,11 @@ func (g *Gateway) receivedRFLSF(lsf m17.LSF, ber float64) error {
 		default:
 			// Decided once per stream, so that the probe finishing
 			// mid-stream cannot readdress it partway through.
+			// The stream goes to the client linked when it started: after a
+			// switch mid-stream the rest of it isn't sent to the new
+			// reflector, which may want it addressed differently.
 			c := g.inetClient.Load()
+			g.rfClient = c
 			g.rfToLegacy = c != nil && c.Legacy()
 			g.rfDirectLogged = false
 			g.rfHeld = false
@@ -767,7 +772,7 @@ func (g *Gateway) receivedRFStreamFrame(lsf m17.LSF, payload []byte, sid, fn uin
 	case Echo:
 		g.echoStreamRecord(sd)
 	case RFStreamRX:
-		if c := g.inetClient.Load(); c != nil {
+		if c := g.inetClient.Load(); c != nil && c == g.rfClient {
 			err = c.SendStream(g.streamForReflector(c, sd))
 		}
 		// The gateway's own voice, once started, isn't interrupted: as with
@@ -922,10 +927,13 @@ func (g *Gateway) Run() {
 }
 
 func (g *Gateway) Close() {
-	g.done = true
 	g.stopLinkRequests()
+	g.linkSetMu.Lock()
+	g.done = true // setLink refuses from now on
+	c := g.inetClient.Load()
+	g.linkSetMu.Unlock()
 	g.report().stopping()
-	if c := g.inetClient.Load(); c != nil {
+	if c != nil {
 		c.Close()
 	}
 	if g.modem != nil {

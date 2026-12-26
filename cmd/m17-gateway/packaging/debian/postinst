@@ -15,8 +15,8 @@ if ! getent passwd m17-gateway >/dev/null; then
     useradd --system --gid m17-gateway --groups dialout,gpio --home-dir /opt/m17/m17-gateway --shell /bin/false m17-gateway
 fi
 
-# The gateway sets its control socket's group to m17-gateway-control
-# ([Control] Group), so it must be a member
+# The sample ini's [Control] Group is m17-gateway-control; the gateway can
+# give its control socket that group only as a member
 usermod -aG m17-gateway-control m17-gateway
 
 # Create directories

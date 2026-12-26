@@ -67,7 +67,7 @@ Level=INFO
 ;Enable=false
 ;Socket=/run/m17-gateway/control.sock
 ; Members of this group may use it
-;Group=m17-gateway-control
+Group=m17-gateway-control
 ;Mode=0660
 
 [Modem]

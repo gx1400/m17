@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,6 +19,9 @@ import (
 // arriving during a switch goes to one client or the other, never to a
 // closed one. A client that has been replaced is ignored: its events,
 // packets and streams are dropped.
+
+// errStopping refuses a link change once the gateway is stopping.
+var errStopping = errors.New("the gateway is stopping")
 
 // reflectorAddress is the current reflector's M17 address (its name and
 // module), or nil when the gateway isn't linked.
@@ -143,6 +147,30 @@ func (g *Gateway) reflectors() []listedReflector {
 	return list
 }
 
+// clientHandlers are the handlers of the client *c: they pass its events,
+// packets and streams on only while it's the current client, so that a
+// replaced client can neither change the link state nor key the radio.
+func (g *Gateway) clientHandlers(c **inet.Client) (inet.EventFunc, func(m17.Packet) error, func(m17.StreamDatagram) error) {
+	current := func() bool { return *c != nil && g.inetClient.Load() == *c }
+	return func(event, name string, module byte) {
+			if current() {
+				g.linkEvent(event, name, module)
+			}
+		},
+		func(p m17.Packet) error {
+			if !current() {
+				return nil
+			}
+			return g.queuePacket(p)
+		},
+		func(sd m17.StreamDatagram) error {
+			if !current() {
+				return nil
+			}
+			return g.TransmitVoiceStream(sd)
+		}
+}
+
 // setLink links to reflector name, module module, replacing the current
 // link, or unlinks when name is empty. reason is reported with the change:
 // reasonStartup when the gateway starts, else why it was asked for. It
@@ -152,6 +180,9 @@ func (g *Gateway) reflectors() []listedReflector {
 func (g *Gateway) setLink(name, module, reason string) error {
 	g.linkSetMu.Lock()
 	defer g.linkSetMu.Unlock()
+	if g.done {
+		return errStopping
+	}
 	startup := reason == reasonStartup
 	old := g.inetClient.Load()
 	if name == "" {
@@ -191,25 +222,8 @@ func (g *Gateway) setLink(name, module, reason string) error {
 	log.Printf("[INFO] Linking to reflector %s module %s at %s:%d", name, module, h.Server, h.Port)
 	g.report().link(linkLinking, reason, name, moduleByte(module))
 	var c *inet.Client
-	current := func() bool { return g.inetClient.Load() == c }
-	c, err := inet.NewClient(name, h.Server, h.Port, module, g.callsign,
-		func(event, name string, module byte) {
-			if current() {
-				g.linkEvent(event, name, module)
-			}
-		},
-		func(p m17.Packet) error {
-			if !current() {
-				return nil
-			}
-			return g.queuePacket(p)
-		},
-		func(sd m17.StreamDatagram) error {
-			if !current() {
-				return nil
-			}
-			return g.TransmitVoiceStream(sd)
-		})
+	events, packets, streams := g.clientHandlers(&c)
+	c, err := inet.NewClient(name, h.Server, h.Port, module, g.callsign, events, packets, streams)
 	if err != nil {
 		return fmt.Errorf("error creating client: %v", err)
 	}

@@ -116,7 +116,7 @@ The local control service, which links, relinks and unlinks the reflector while 
 |---|---|---|---|
 | `Enable` | `false` | Boolean | Run the control service. |
 | `Socket` | `/run/m17-gateway/control.sock` | An absolute path | The Unix socket it listens on. Its directory must exist and be writable by the gateway (the packaged service has systemd create `/run/m17-gateway`). A socket left there by a gateway that didn't stop cleanly is replaced; anything else at the path is an error. |
-| `Group` | empty: the gateway's own | A group name | The socket's group. The package sets `m17-gateway-control`. A group that doesn't exist is a configuration error. |
+| `Group` | empty: the gateway's own | A group name | The socket's group. The sample ini sets `m17-gateway-control`, the group the package creates and puts the service user in. A group that doesn't exist is a configuration error. |
 | `Mode` | `0660` | Octal permissions | The socket's mode. Whoever can open the socket can change the link. |
 
 If the service can't start (the directory is missing, say), the gateway logs an error and runs without it.
