@@ -60,11 +60,15 @@ Level=INFO
 ;Name=m17-gateway
 ; Lowest log level sent to <Name>/log: NONE, ERROR, WARN, INFO or DEBUG
 ;LogLevel=INFO
+; Take link commands on <Name>/command (docs/m17-gateway-control-mqtt.md).
+; Anyone who may publish there can change the link: restrict it in the
+; broker, or turn this off
+;Commands=true
 
 [Control]
 ; Link, relink and unlink the reflector while the gateway runs, from this
-; machine only (see docs/m17-gateway-control.md): m17-gateway -ctl status
-;Enable=false
+; machine only (docs/m17-gateway-control-socket.md): m17-gateway -ctl status
+;Enable=true
 ;Socket=/run/m17-gateway/control.sock
 ; Members of this group may use it
 Group=m17-gateway-control

@@ -15,7 +15,7 @@ Let a local program link, relink and unlink the reflector while the gateway runs
 - Remote (network) control. The service is local to the host or container.
 - Changing settings other than the link (frequencies, modem, callsign). Those stay in the configuration file and need a restart.
 - Link commands from the radio (`M17-XXX C`, `UNLINK` as a destination). They could use the same core but change what radio users can do on air, so they're a separate proposal.
-- An MQTT command topic. The same core could serve one later; MQTT stays status-only here.
+- ~~An MQTT command topic.~~ Added (see Amendments): MQTT commands are a second front end on the same core.
 - Writing the configuration file. A runtime link is not persistent (requirement 6).
 
 ## Requirements
@@ -26,7 +26,7 @@ Let a local program link, relink and unlink the reflector while the gateway runs
 4. **Errors don't stop the gateway.** An unknown reflector, a bad module or a refused link at run time is an answer to the caller, and the current link stays as it was. An unknown reflector at startup stays fatal, as now.
 5. **Changes are reported as today.** Every change goes through the existing reporter (log, `dashboard.log`, MQTT `link` with a reason such as `remote`) and the spoken announcements, so existing dashboards see it unchanged. Closing the old client during a switch is not reported or announced as the gateway stopping.
 6. **Runtime links are not persistent.** `[Reflector]` remains the startup link, and the gateway links there again after a restart. A caller that wants a change to persist edits the configuration file itself.
-7. **Local and permissioned.** The service is off by default, reachable only from the local host, and access is governed by operating-system permissions (the existing `m17-gateway-control` group), not by a shared secret in the configuration file.
+7. **Local and permissioned.** The socket is reachable only from the local host, and access is governed by operating-system permissions (the existing `m17-gateway-control` group), not by a shared secret in the configuration file.
 8. **Request and outcome are separate.** Linking takes seconds (CONN/ACKN, the legacy probe). A request returns at once with whether it was accepted, queued or refused; the outcome is readable from status, and a caller can wait for it.
 9. **Reflector lookup.** A caller can list the reflectors and modules the gateway could link to, from the same host files (override file first) it resolves names with, so a UI never offers a name the gateway would refuse.
 10. **Testable without hardware.** The link core and the service are tested with the dummy modem and a fake reflector, including switching mid-stream, a refused link, an unknown name and unlinking, under `go test -race`.
@@ -60,7 +60,7 @@ Lookup and resolution read the same `inet.Hostfile` data. Optionally the files a
 
 ### Configuration
 
-A new section, off by default, for example:
+A new section, for example:
 
 ```ini
 [Control]
@@ -89,7 +89,7 @@ A small client in the binary, for example `m17-gateway -ctl status` or `-ctl lin
 
 ## Security
 
-- Off by default; socket only, no TCP.
+- On by default (see Amendments); socket only, no TCP.
 - The socket's directory and file modes are the access control.
 - Each request is logged at INFO with the peer's user (`SO_PEERCRED`) and what it asked for.
 - Request bodies are small and bounded; malformed requests are refused without side effects.
@@ -143,3 +143,8 @@ Each took the simpler choice and is easy to revisit.
 7. **Asking for the link the gateway already has changes nothing**, so a dashboard can send its whole state without causing a relink.
 8. **An unlink is announced** ("… is unlinked"), and a new link is announced even when the old one ended with the same event.
 
+## Amendments (2026-12-26)
+
+1. **Two front ends on one control API.** The upstream author prefers control over MQTT, following MMDVMHost, so MQTT commands (`<Name>/command` → `<Name>/response`) are added alongside the socket. Both call one control API (`ctlapi.go`: status, reflectors, link, unlink, errors); a front end only parses its own requests and encodes answers, so they can't drift apart. The user documentation is split the same way: [m17-gateway-control.md](m17-gateway-control.md) (the interface), [m17-gateway-control-socket.md](m17-gateway-control-socket.md) and [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md).
+2. **Defaults.** The socket is on by default: it opens no port, the kernel limits it to root and the `m17-gateway-control` group, and a missing directory only means running without it (a warning, also from `-check-config`). MQTT commands are on whenever MQTT is (`[MQTT] Commands=true`), matching MMDVMHost; MQTT itself stays off by default, and the docs ask for a broker ACL on `<Name>/command`, since a broker usually lets any local client publish.
+3. **Retained commands are ignored,** so one left on the broker isn't replayed at every connection; empty messages (clearing one) get no answer.

@@ -103,6 +103,7 @@ Status over MQTT, in the format MMDVMHost and G4KLX's gateway programs use. [mqt
 | `Keepalive` | `60` | Seconds, at least 5 | How often the connection is checked. |
 | `Name` | `m17-gateway` | Text without `/`, `#` or `+` | The topic prefix: events on `<Name>/json`, log lines on `<Name>/log`, current state (retained) on `<Name>/state/<type>`. |
 | `LogLevel` | `INFO` | `NONE`, `ERROR`, `WARN`, `INFO` or `DEBUG` | The lowest level sent to `<Name>/log`. It's separate from `[Log] Level`. |
+| `Commands` | `true` | Boolean | Take link commands on `<Name>/command` while MQTT is on, answering on `<Name>/response`; see [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md). Anyone who may publish to that topic can change the link, so restrict it in the broker, or set `false`. |
 
 MQTT is off unless `Enable` is set, and the gateway needs no broker otherwise. To use it on Raspberry Pi OS, install a broker (`sudo apt install mosquitto`, which listens on localhost), set `Enable=true` and restart the gateway. m17-hotspot-os runs Mosquitto and turns it on.
 
@@ -110,16 +111,16 @@ A value outside these ranges is a configuration error when `Enable` is on. The g
 
 ## [Control]
 
-The local control service, which links, relinks and unlinks the reflector while the gateway runs; see [m17-gateway-control.md](m17-gateway-control.md). Every key is optional.
+The control socket, one of the two ways to link, relink and unlink the reflector while the gateway runs; see [m17-gateway-control.md](m17-gateway-control.md) and [m17-gateway-control-socket.md](m17-gateway-control-socket.md). Every key is optional.
 
 | Key | Default | Values | What it does |
 |---|---|---|---|
-| `Enable` | `false` | Boolean | Run the control service. |
+| `Enable` | `true` | Boolean | Listen on the control socket. |
 | `Socket` | `/run/m17-gateway/control.sock` | An absolute path | The Unix socket it listens on. Its directory must exist and be writable by the gateway (the packaged service has systemd create `/run/m17-gateway`). A socket left there by a gateway that didn't stop cleanly is replaced; anything else at the path is an error. |
 | `Group` | empty: the gateway's own | A group name | The socket's group. The sample ini sets `m17-gateway-control`, the group the package creates and puts the service user in. A group that doesn't exist is a configuration error. |
 | `Mode` | `0660` | Octal permissions | The socket's mode. Whoever can open the socket can change the link. |
 
-If the service can't start (the directory is missing, say), the gateway logs an error and runs without it.
+If the socket can't be made (the directory is missing, say), the gateway logs a warning and runs without it; `-check-config` warns about a missing directory.
 
 ## [Modem]
 

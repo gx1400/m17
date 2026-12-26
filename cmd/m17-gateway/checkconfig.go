@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -62,6 +64,13 @@ func checkConfig(iniFile string, w io.Writer) int {
 		if name != "" && !found {
 			fmt.Fprintf(w, "error: reflector %s isn't in the host files, so the gateway won't start\n", name)
 			status = 1
+		}
+	}
+	// The control socket's directory: without it the gateway runs, but
+	// without the socket
+	if c, err := parseControl(cfg, false); err == nil && c.enable {
+		if fi, err := os.Stat(filepath.Dir(c.socket)); err != nil || !fi.IsDir() {
+			fmt.Fprintf(w, "warning: [Control] Socket's directory %s doesn't exist, so the gateway would run without the control socket (systemd's RuntimeDirectory= makes it)\n", filepath.Dir(c.socket))
 		}
 	}
 	// Then what it would ignore

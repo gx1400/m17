@@ -400,7 +400,9 @@ func main() {
 	startMQTTCommands(g, cfg)
 	cs, err := startControl(g, cfg.control)
 	if err != nil {
-		log.Printf("[ERROR] Control service not started: %v", err)
+		// On by default, so a missing directory (run outside systemd, say)
+		// mustn't stop the gateway
+		log.Printf("[WARN] Running without the control socket: %v", err)
 	}
 	defer cs.Close() // before g.Close (deferred earlier)
 	g.Run()

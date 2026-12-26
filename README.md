@@ -55,7 +55,7 @@ By default, the gateway looks for configuration in `gateway.ini` in the working 
 
 #### Changing the reflector while it runs
 
-With `[Control] Enable=true`, a local program can link, relink and unlink the reflector without restarting the gateway, for example `m17-gateway -ctl link M17-M17 C`. See [docs/m17-gateway-control.md](docs/m17-gateway-control.md).
+A local program can link, relink and unlink the reflector without restarting the gateway, through the control socket (on by default, for example `m17-gateway -ctl link M17-M17 C`) or MQTT commands (with `[MQTT] Enable=true`). See [docs/m17-gateway-control.md](docs/m17-gateway-control.md).
 
 #### Radio Commands
 

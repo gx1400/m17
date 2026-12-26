@@ -212,7 +212,7 @@ func TestControlConfig(t *testing.T) {
 		return parseControl(cfg, true)
 	}
 	c, err := load("")
-	if err != nil || c.enable || c.socket != defaultControlSocket || c.mode != 0o660 {
+	if err != nil || !c.enable || c.socket != defaultControlSocket || c.mode != 0o660 {
 		t.Errorf("defaults %+v %v", c, err)
 	}
 	c, err = load("[Control]\nEnable=true\nSocket=/tmp/x.sock\nMode=0600\n")

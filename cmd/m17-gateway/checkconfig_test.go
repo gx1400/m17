@@ -15,7 +15,9 @@ func checkIni(t *testing.T, extra ...string) string {
 	hosts := filepath.Join(dir, "M17Hosts.txt")
 	os.WriteFile(hosts, []byte("M17-M17 192.0.2.1 17000\n"), 0o644)
 	ini := strings.Replace(configIni, "Name=\nModule=", "HostFile="+hosts+"\nName=M17-M17\nModule=C", 1) +
-		"Port=/dev/ttyAMA0\nSpeed=460800\nNRSTPin=21\nBoot0Pin=20\n"
+		"Port=/dev/ttyAMA0\nSpeed=460800\nNRSTPin=21\nBoot0Pin=20\n" +
+		// the control socket is on by default: keep its directory here
+		"[Control]\nSocket=" + filepath.Join(dir, "control.sock") + "\n"
 	for i := 0; i+1 < len(extra); i += 2 {
 		ini = strings.Replace(ini, extra[i], extra[i+1], 1)
 	}
@@ -62,6 +64,9 @@ func TestCheckConfig(t *testing.T) {
 			[]string{"warning: [Radio] Duplx is ignored"}, ""},
 		{"unknown section", []string{"[Log]", "[Logs]\nLevel=INFO\n[Log]"}, 0,
 			[]string{"warning: section [Logs] is ignored"}, ""},
+		{"control socket directory missing", []string{"[Control]\nSocket=", "[Control]\nSocket=/nonexistent-m17"}, 0,
+			[]string{"warning: [Control] Socket's directory"}, ""},
+		{"control socket off: no directory needed", []string{"[Control]\nSocket=", "[Control]\nEnable=false\nSocket=/nonexistent-m17"}, 0, nil, "warning"},
 		{"keys of another modem type are fine", []string{"Boot0Pin=20", "Boot0Pin=20\nLNAGain=24\nTXLevel=50"}, 0, nil, "warning"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

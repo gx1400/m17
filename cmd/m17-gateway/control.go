@@ -41,7 +41,7 @@ const maxWait = time.Minute
 // exists.
 func parseControl(cfg *ini.File, check bool) (controlConfig, error) {
 	sec := cfg.Section("Control")
-	c := controlConfig{socket: defaultControlSocket, mode: 0o660}
+	c := controlConfig{enable: true, socket: defaultControlSocket, mode: 0o660}
 	var errs []error
 	if k := sec.Key("Enable"); k.String() != "" {
 		var err error
