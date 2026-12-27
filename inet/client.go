@@ -28,6 +28,10 @@ var (
 	maxConnRetryInterval = time.Minute
 )
 
+// pingConnGap is the shortest wait after a CONN before a PING received
+// while linking sends another (see handle).
+var pingConnGap = time.Second
+
 // dialUDP and resolveUDPAddr open the socket to the reflector; tests
 // replace them to simulate a network that isn't up yet.
 var (
@@ -328,20 +332,38 @@ func (r *Client) Close() error {
 
 func (r *Client) handle(conn *net.UDPConn) {
 	r.running.Store(true)
+	// The timing knobs are read once, so tests that change them don't
+	// race with a client still running.
 	connGap := connRetryInterval // wait before resending an unanswered CONN
-	unanswered := 0              // CONNs in a row with no reply
+	maxGap, pingGap := maxConnRetryInterval, pingConnGap
+	unanswered := 0 // scheduled CONNs in a row with no reply
+	// While linking, CONN is resent on a schedule kept from the last CONN
+	// sent, not from the last datagram received: a reflector that took an
+	// earlier CONN (whose ACKN was lost) PINGs the client every 3 seconds,
+	// and with a read timeout restarted by every datagram the resend and
+	// the NoAnswer count never came.
+	var nextConn time.Time // when the next scheduled CONN is due
+	var lastConn time.Time // when the last CONN of any kind was sent
+	wasConnecting := false
 	for {
 		connected, connecting := r.linkState()
 		if !connected && !connecting {
 			break
 		}
-		wait := 10 * time.Second
+		if connecting && !wasConnecting {
+			// start sent the first CONN just now; after a DISC the
+			// first is due after the backoff.
+			lastConn = time.Now()
+			nextConn = lastConn.Add(connGap)
+		}
+		wasConnecting = connecting
+		deadline := time.Now().Add(10 * time.Second)
 		if connecting {
-			wait = connGap
+			deadline = nextConn
 		}
 		// A read deadline only: SetDeadline would also expire writes, so a
 		// resent CONN, or any packet sent after a quiet spell, would fail.
-		conn.SetReadDeadline(time.Now().Add(wait))
+		conn.SetReadDeadline(deadline)
 		// Receiving a message
 		buffer := make([]byte, 1024)
 		l, _, err := conn.ReadFromUDP(buffer)
@@ -349,12 +371,18 @@ func (r *Client) handle(conn *net.UDPConn) {
 			switch {
 			case errors.Is(err, os.ErrDeadlineExceeded):
 				if _, connecting := r.linkState(); connecting {
+					if time.Now().Before(nextConn) {
+						continue
+					}
 					unanswered++
 					if unanswered == noAnswerTries {
+						log.Printf("[INFO] No answer from reflector %s to %d CONNs; still trying", r.Name, unanswered)
 						r.event(EventNoAnswer)
 					}
-					connGap = min(2*connGap, maxConnRetryInterval)
+					connGap = min(2*connGap, maxGap)
 					log.Printf("[DEBUG] No answer to CONN; resending (next in %v)", connGap)
+					lastConn = time.Now()
+					nextConn = lastConn.Add(connGap)
 					if err := r.sendCONN(); err != nil {
 						log.Printf("[DEBUG] Resending CONN: %v", err)
 					}
@@ -415,7 +443,24 @@ func (r *Client) handle(conn *net.UDPConn) {
 			r.event(EventDisconnect)
 		case m17.MagicPING:
 			r.sendPONG()
-			r.pingTimer.Reset(pingTimeout)
+			if _, connecting := r.linkState(); !connecting {
+				r.pingTimer.Reset(pingTimeout)
+				break
+			}
+			// A PING while linking means the reflector took a CONN but its
+			// ACKN never arrived. The spec makes only ACKN establish the
+			// link, so ask again now rather than waiting for the backoff;
+			// the reflector answers a CONN from a linked client with
+			// another ACKN. At most one CONN per pingConnGap, so a burst
+			// of PINGs doesn't flood the reflector. It leaves the backoff
+			// schedule and the NoAnswer count alone.
+			if time.Since(lastConn) >= pingGap {
+				log.Printf("[DEBUG] PING from %s while linking; resending CONN", r.Name)
+				lastConn = time.Now()
+				if err := r.sendCONN(); err != nil {
+					log.Printf("[DEBUG] Resending CONN: %v", err)
+				}
+			}
 			// case magicINFO:
 		case m17.MagicM17Stream: // M17 voice stream
 			if r.streamHandler != nil {
