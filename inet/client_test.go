@@ -685,9 +685,11 @@ func TestNoAnswerWhilePinged(t *testing.T) {
 	if n < 4 {
 		t.Errorf("%d CONNs before NoAnswer, want the first and at least 3 resends", n)
 	}
-	// 2 ms PINGs would be ~175 CONNs without the rate limit.
-	if limit := int(elapsed/pingConnGap) + noAnswerTries + 2; n > limit {
-		t.Errorf("%d CONNs in %v, want at most %d (one per pingConnGap plus the scheduled ones)", n, elapsed, limit)
+	// 2 ms PINGs would be ~175 CONNs without the rate limit. With it, each
+	// scheduled CONN (the first plus noAnswerTries resends) gets at most one
+	// PING-prompted CONN after it.
+	if limit := 2 * (noAnswerTries + 1); n > limit {
+		t.Errorf("%d CONNs in %v, want at most %d (one PING-prompted CONN per scheduled one)", n, elapsed, limit)
 	}
 }
 
