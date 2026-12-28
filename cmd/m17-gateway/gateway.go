@@ -880,6 +880,7 @@ func (g *Gateway) Run() {
 	g.modem.StartDecoding(d.DecodeFrame)
 	g.startAnnouncing()
 	go g.runLinkRequests()
+	go g.testTrigger() // TEST ONLY (linktrigger.go)
 	// Run until we're terminated then clean up
 	log.Print("[INFO] Gateway running")
 	// wait for a close signal then clean up
