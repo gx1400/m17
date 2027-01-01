@@ -77,9 +77,14 @@ Boot0Pin=20
 ;ZMQPort=0
 ; MMDVM-specific
 ; Protocol is uart (Port and Speed above) or udp, for a modem that runs as a
-; program such as MMDVM-IQ; udp uses these, as MMDVMHost does:
+; program such as MMDVM-IQ (M17 needs a build with it, e.g. the m17 branch of
+; gx1400/MMDVM-IQ). udp uses these, as MMDVMHost does; start the modem first,
+; as the gateway exits if it doesn't answer (systemd restarts it):
 ;ModemAddress=127.0.0.1
+; ModemPort is MMDVM-IQ's [Host] LocalPort, LocalPort its HostPort; they
+; must differ when both are on this host.
 ;ModemPort=3334
+; Default 127.0.0.1, or every address when ModemAddress is another host
 ;LocalAddress=127.0.0.1
 ;LocalPort=3335
 Protocol=uart

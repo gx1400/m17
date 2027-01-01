@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"time"
 
 	"github.com/jancona/m17"
@@ -217,17 +216,8 @@ func (c config) modemInfo(mdm modem.Modem) modemInfo {
 	mi := modemInfo{ident: mdm.Ident()}
 	switch c.modemType {
 	case "mmdvm":
-		if c.modemCfg.Key("Protocol").String() == "udp" {
-			// As MMDVMHost reports a UDP modem: connection "udp", the
-			// modem's address as the port.
-			mi.connection = "udp"
-			mi.port = net.JoinHostPort(c.modemCfg.Key("ModemAddress").MustString("127.0.0.1"),
-				c.modemCfg.Key("ModemPort").String())
-			break
-		}
-		mi.connection = "uart"
-		mi.port = c.modemCfg.Key("Port").String()
-		mi.speed = c.modemCfg.Key("Speed").MustInt(0)
+		// From the modem package, which owns the keys and their defaults.
+		mi.connection, mi.port, mi.speed, _ = modem.MMDVMConnection(c.modemCfg)
 	case "cc1200", "cc1200v2":
 		mi.connection = "uart"
 		mi.port = c.modemCfg.Key("Port").String()

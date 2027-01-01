@@ -156,13 +156,13 @@ These match MMDVMHost's settings of the same names.
 
 | Key | Required | Default | Values | What it does |
 |---|---|---|---|---|
-| `Protocol` | yes | | `uart` or `udp` | How the modem is connected: a serial port, or UDP for a modem that runs as a program, such as [MMDVM-IQ](https://github.com/g4klx/MMDVM-IQ) on an SDR. |
+| `Protocol` | yes | | `uart` or `udp` | How the modem is connected: a serial port, or UDP for a modem that runs as a program, such as MMDVM-IQ on an SDR (see [MMDVM-IQ over UDP](#mmdvm-iq-over-udp)). |
 | `Port` | with `uart` | | A serial device, e.g. `/dev/ttyAMA0` | The board's UART. |
 | `Speed` | with `uart` | | `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`, `230400` or `460800` | UART speed. MMDVM_HS boards typically use 115200 or 460800; it must match the firmware. |
 | `ModemAddress` | no | `127.0.0.1` | Host name or address | With `udp`: where the modem listens. |
 | `ModemPort` | with `udp` | | 1–65535 | With `udp`: the modem's port, MMDVM-IQ's `[Host] LocalPort` (3334 in its sample). |
-| `LocalAddress` | no | `127.0.0.1` | Address | With `udp`: the address the gateway binds. |
-| `LocalPort` | with `udp` | | 1–65535 | With `udp`: the gateway's port, MMDVM-IQ's `[Host] HostPort` (3335 in its sample). The gateway only accepts datagrams from `ModemAddress:ModemPort`. |
+| `LocalAddress` | no | `127.0.0.1` when `ModemAddress` is a loopback address or `localhost`; otherwise every address | Address | With `udp`: the address the gateway binds. A loopback address with a `ModemAddress` on another host is a configuration error, since it can't reach that host. |
+| `LocalPort` | with `udp` | | 1–65535 | With `udp`: the gateway's port, MMDVM-IQ's `[Host] HostPort` (3335 in its sample). The gateway only accepts datagrams from `ModemAddress:ModemPort`. The same port as `ModemPort` on the same host is a configuration error: the gateway would read its own datagrams. |
 | `RXInvert` | no | `false` | Boolean | Invert the received signal. |
 | `TXInvert` | no | `true` | Boolean | Invert the transmitted signal. |
 | `PTTInvert` | no | `false` | Boolean | Invert the PTT line (repeater boards). |
@@ -177,7 +177,25 @@ These match MMDVMHost's settings of the same names.
 
 `[Radio] Power` and `AFC` aren't used by MMDVM boards and can be left out. `[Radio] Duplex` is sent to the board, so set it to match: duplex hotspot boards and repeaters `true`, simplex hotspots `false`.
 
-Over UDP there's no disconnect to detect, so a modem that has answered once and then sends nothing for 3 seconds is treated as lost: the gateway logs *Lost the modem* and keeps trying to set it up again, as it does when a serial board is unplugged. The modem answers the gateway's status request every 250 ms, so this only happens when it has stopped.
+The gateway needs firmware with M17. Protocol 2 firmware lists its modes, and the gateway refuses to start on one that doesn't list M17. Protocol 1 firmware (most MMDVM_HS boards) lists none, so the gateway finds out when the board refuses M17 mode, and stops with an error then.
+
+#### MMDVM-IQ over UDP
+
+[MMDVM-IQ](https://github.com/g4klx/MMDVM-IQ) is the MMDVM firmware run as a program, for SDRs such as the SX1255 HAT. Stock MMDVM-IQ has no M17 mode; M17 needs a build with it, such as the `m17` branch of [gx1400/MMDVM-IQ](https://github.com/gx1400/MMDVM-IQ/tree/m17). With MMDVM-Multi in front, one SDR can carry M17 on m17-gateway on one channel and MMDVMHost modes on others: one MMDVM-IQ and one host per channel.
+
+```ini
+[Modem]
+Type=mmdvm
+Protocol=udp
+ModemPort=3334   ; MMDVM-IQ [Host] LocalPort
+LocalPort=3335   ; MMDVM-IQ [Host] HostPort
+```
+
+The gateway sends `[Radio] RXFrequency` and `TXFrequency` to MMDVM-IQ, which passes them to its SDR driver. Behind MMDVM-Multi the channel's frequency comes from MMDVM-Multi's configuration and these are ignored, so keep the two the same. MMDVM-IQ sends every reply to its `[Host] HostAddress`, which must be the gateway's address.
+
+- **Start order.** MMDVM-IQ must be running when the gateway starts. If it doesn't answer within about 12 seconds the gateway exits with *Error creating MMDVM modem: modem not responding*, and the packaged systemd service starts it again 10 seconds later (`Restart=on-failure`, `RestartSec=10`), until MMDVM-IQ is up. To avoid the wait, start MMDVM-IQ first: if it runs as a systemd unit, add `After=` and `Wants=` with its unit name to the gateway's unit (with `systemctl edit m17-gateway`). Run by hand, without systemd, nothing restarts the gateway.
+- **A modem that stops.** Over UDP there's no disconnect to detect, so a modem that has answered once and then sends nothing for 3 seconds is treated as lost: the gateway logs *Lost the modem* and keeps trying to set it up again, as it does when a serial board is unplugged, without exiting. The modem answers the gateway's status request every 250 ms, so this only happens when it has stopped.
+- **Nothing listening.** While nothing listens at `ModemAddress:ModemPort`, what the gateway sends is lost; it logs *nothing is listening at the modem's address* with a count, at most every 10 seconds.
 
 ### Dummy (`dummy`)
 

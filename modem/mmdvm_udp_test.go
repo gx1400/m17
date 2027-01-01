@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jancona/m17"
 	"gopkg.in/ini.v1"
 )
 
@@ -214,7 +216,8 @@ func TestUDPPortSilence(t *testing.T) {
 
 // TestUDPPortNothingListening: with nothing at the modem's address, writes
 // don't fail (the kernel's ICMP "port unreachable" is not a broken port) and
-// reads return no data.
+// reads return no data. Writes back to back, with no read between them to
+// take the ICMP error, must not fail either, and are counted as not sent.
 func TestUDPPortNothingListening(t *testing.T) {
 	p, err := openUDPModemPort(freeLocal(t), freeLocal(t), 20*time.Millisecond, time.Minute)
 	if err != nil {
@@ -228,6 +231,42 @@ func TestUDPPortNothingListening(t *testing.T) {
 		if n, err := p.Read(make([]byte, 1)); n != 0 || err != nil {
 			t.Fatalf("read %d = %d, %v; want 0, nil", i, n, err)
 		}
+	}
+	cmd := []byte{mmdvmFrameStart, 3, mmdvmGetStatus}
+	for i := 0; i < 5; i++ {
+		n, err := p.Write(cmd)
+		if n != len(cmd) || err != nil {
+			t.Fatalf("back-to-back write %d = %d, %v; want %d, nil", i, n, err, len(cmd))
+		}
+		time.Sleep(5 * time.Millisecond) // for the ICMP error to come back
+	}
+	if p.droppedCount() == 0 {
+		t.Error("no datagram counted as not sent, though nothing was listening")
+	}
+}
+
+// TestUDPPortHeardKeepsItUp: a modem that keeps answering is never taken
+// for a silent one, however long it runs: each datagram restarts the
+// silence limit, not only the first.
+func TestUDPPortHeardKeepsItUp(t *testing.T) {
+	f := newFakeUDPModem(t)
+	p := openTestUDPPort(t, f, time.Second)
+	clock := time.Now()
+	p.now = func() time.Time { return clock }
+
+	for i := 0; i < 10; i++ { // 5 silence limits in all
+		f.send([]byte{0xE0, 3, mmdvmGetStatus})
+		if got := readAll(t, p, 3); len(got) != 3 {
+			t.Fatalf("step %d: got % x", i, got)
+		}
+		clock = clock.Add(500 * time.Millisecond)
+		if n, err := p.Read(make([]byte, 1)); n != 0 || err != nil {
+			t.Fatalf("step %d, %v after the last datagram: read = %d, %v; want 0, nil", i, 500*time.Millisecond, n, err)
+		}
+	}
+	clock = clock.Add(time.Second)
+	if _, err := p.Read(make([]byte, 1)); !errors.Is(err, errMMDVMUDPSilent) {
+		t.Fatalf("after the limit with nothing heard: err = %v, want errMMDVMUDPSilent", err)
 	}
 }
 
@@ -257,11 +296,32 @@ func TestMMDVMPortConfig(t *testing.T) {
 			mmdvmPortSettings{protocol: "udp", local: "127.0.0.1:3335", remote: "127.0.0.1:3334"}, ""},
 		{"udp with addresses", "Protocol=udp\nModemAddress=192.168.1.20\nModemPort=3334\nLocalAddress=0.0.0.0\nLocalPort=3335",
 			mmdvmPortSettings{protocol: "udp", local: "0.0.0.0:3335", remote: "192.168.1.20:3334"}, ""},
+		{"udp remote modem binds every address", "Protocol=udp\nModemAddress=192.168.1.20\nModemPort=3334\nLocalPort=3335",
+			mmdvmPortSettings{protocol: "udp", local: ":3335", remote: "192.168.1.20:3334"}, ""},
+		{"udp remote modem by name binds every address", "Protocol=udp\nModemAddress=sdr.example\nModemPort=3334\nLocalPort=3335",
+			mmdvmPortSettings{protocol: "udp", local: ":3335", remote: "sdr.example:3334"}, ""},
+		{"udp localhost stays on loopback", "Protocol=udp\nModemAddress=localhost\nModemPort=3334\nLocalPort=3335",
+			mmdvmPortSettings{protocol: "udp", local: "127.0.0.1:3335", remote: "localhost:3334"}, ""},
+		{"udp IPv6 loopback", "Protocol=udp\nModemAddress=::1\nModemPort=3334\nLocalAddress=::1\nLocalPort=3335",
+			mmdvmPortSettings{protocol: "udp", local: "[::1]:3335", remote: "[::1]:3334"}, ""},
+		{"udp loopback LocalAddress, remote modem", "Protocol=udp\nModemAddress=192.168.1.20\nModemPort=3334\nLocalAddress=127.0.0.1\nLocalPort=3335",
+			mmdvmPortSettings{}, "LocalAddress 127.0.0.1 is a loopback address, which can't reach ModemAddress 192.168.1.20"},
+		{"udp same port on loopback", "Protocol=udp\nModemPort=3334\nLocalPort=3334",
+			mmdvmPortSettings{}, "ModemPort and LocalPort are both 3334 on the same host"},
+		{"udp same port, same address", "Protocol=udp\nModemAddress=192.168.1.20\nModemPort=3334\nLocalAddress=192.168.1.20\nLocalPort=3334",
+			mmdvmPortSettings{}, "both 3334 on the same host"},
+		{"udp same port, every address, loopback modem", "Protocol=udp\nModemPort=3334\nLocalAddress=0.0.0.0\nLocalPort=3334",
+			mmdvmPortSettings{}, "both 3334 on the same host"},
+		{"udp same port on two hosts", "Protocol=udp\nModemAddress=192.168.1.20\nModemPort=3334\nLocalPort=3334",
+			mmdvmPortSettings{protocol: "udp", local: ":3334", remote: "192.168.1.20:3334"}, ""},
 		{"udp ignores Port and Speed", "Protocol=udp\nPort=/dev/ttyAMA0\nSpeed=1234\nModemPort=3334\nLocalPort=3335",
 			mmdvmPortSettings{protocol: "udp", local: "127.0.0.1:3335", remote: "127.0.0.1:3334"}, ""},
 		{"udp needs ModemPort", "Protocol=udp\nLocalPort=3335", mmdvmPortSettings{}, "ModemPort value is ''"},
 		{"udp needs LocalPort", "Protocol=udp\nModemPort=3334", mmdvmPortSettings{}, "LocalPort value is ''"},
 		{"udp port range", "Protocol=udp\nModemPort=70000\nLocalPort=3335", mmdvmPortSettings{}, "ModemPort value is '70000'"},
+		{"udp LocalPort range", "Protocol=udp\nModemPort=3334\nLocalPort=65536", mmdvmPortSettings{}, "LocalPort value is '65536'"},
+		{"udp port 0", "Protocol=udp\nModemPort=0\nLocalPort=3335", mmdvmPortSettings{}, "ModemPort value is '0'"},
+		{"udp port not a number", "Protocol=udp\nModemPort=3334\nLocalPort=mmdvm", mmdvmPortSettings{}, "LocalPort value is 'mmdvm'"},
 		{"other protocol", "Protocol=i2c\nPort=/dev/i2c-1", mmdvmPortSettings{}, "must be 'uart' or 'udp'"},
 		{"no protocol", "Port=/dev/ttyAMA0\nSpeed=115200", mmdvmPortSettings{}, "must be 'uart' or 'udp'"},
 	}
@@ -297,16 +357,28 @@ func TestMMDVMPortName(t *testing.T) {
 	}
 }
 
-// udpResponder is a fake MMDVM-IQ: it answers the driver's handshake and
-// status polls over UDP, from a fixed address, until stopped.
-type udpResponder struct {
-	conn *net.UDPConn
-	done chan struct{}
-	mu   sync.Mutex
-	seen []byte // command types received
+// mmdvmIQIdent is a description as MMDVM-IQ builds it (HW_TYPE, VERSION,
+// GITVERSION), here for gx1400/MMDVM-IQ branch m17 at 57d7f66.
+const mmdvmIQIdent = "MMDVM-IQ 20261230 GitID #57d7f66"
+
+// mmdvmIQFake is a fake MMDVM-IQ on UDP. It answers as MMDVM-IQ's
+// SerialPort.cpp does (gx1400/MMDVM-IQ branch m17): protocol 2, no UDID, a
+// 17-byte status with the M17 TX space at payload index 9, and NAKs (reason
+// 4) for a SetConfig or SetFrequency that is too short. It replies from a
+// fixed address to wherever the driver sends from.
+type mmdvmIQFake struct {
+	conn  *net.UDPConn
+	done  chan struct{}
+	noM17 bool // as stock g4klx/MMDVM-IQ: no M17 capability, SetMode M17 NAKed
+
+	mu        sync.Mutex
+	seen      []byte // command types received
+	configLen int    // payload length of the last SetConfig
+	m17       []byte // M17 frame types received, in order
+	peer      *net.UDPAddr
 }
 
-func startUDPResponder(t *testing.T, addr string) *udpResponder {
+func startMMDVMIQFake(t *testing.T, addr string, noM17 bool) *mmdvmIQFake {
 	t.Helper()
 	a, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
@@ -322,114 +394,301 @@ func startUDPResponder(t *testing.T, addr string) *udpResponder {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &udpResponder{conn: c, done: make(chan struct{})}
-	go func() {
-		defer close(r.done)
-		b := make([]byte, 2048)
-		for {
-			n, from, err := c.ReadFromUDP(b)
-			if err != nil {
-				return
-			}
-			if n < 3 || b[0] != mmdvmFrameStart {
-				continue
-			}
-			r.mu.Lock()
-			r.seen = append(r.seen, b[2])
-			r.mu.Unlock()
-			var reply []byte
-			switch b[2] {
-			case mmdvmGetVersion:
-				reply = modemMsg(mmdvmGetVersion, append([]byte{1}, "MMDVM-IQ 20261230 (fake)"...))
-			case mmdvmSetFrequency:
-				// As MMDVM-IQ and the MMDVM repeater firmware: NAK
-				// (reason 4) without the POCSAG frequency.
-				if n < 17 {
-					reply = modemMsg(mmdvmNAK, []byte{b[2], 4})
-				} else {
-					reply = modemMsg(mmdvmACK, []byte{b[2]})
-				}
-			case mmdvmGetStatus:
-				reply = modemMsg(mmdvmGetStatus, []byte{0x40, 0, 0, 0, 0, 0, 0, 0, 10})
-			default:
-				reply = modemMsg(mmdvmACK, []byte{b[2]})
-			}
-			c.WriteToUDP(reply, from)
+	f := &mmdvmIQFake{conn: c, done: make(chan struct{}), noM17: noM17}
+	go f.serve()
+	return f
+}
+
+func (f *mmdvmIQFake) serve() {
+	defer close(f.done)
+	b := make([]byte, 2048)
+	for {
+		n, from, err := f.conn.ReadFromUDP(b)
+		if err != nil {
+			return
 		}
-	}()
-	return r
+		if n < 3 || b[0] != mmdvmFrameStart {
+			continue
+		}
+		typ, payload := b[2], b[3:n]
+		f.mu.Lock()
+		f.peer = from
+		f.seen = append(f.seen, typ)
+		var reply []byte
+		nak := func(reason byte) []byte { return modemMsg(mmdvmNAK, []byte{typ, reason}) }
+		ack := modemMsg(mmdvmACK, []byte{typ})
+		switch typ {
+		case mmdvmGetVersion:
+			caps1 := byte(mmdvmCapabilities1DSTAR | mmdvmCapabilities1DMR | mmdvmCapabilities1YSF |
+				mmdvmCapabilities1P25 | mmdvmCapabilities1NXDN | mmdvmCapabilities1M17 | mmdvmCapabilities1FM)
+			if f.noM17 {
+				caps1 &^= mmdvmCapabilities1M17
+			}
+			// CPU type 99 (unknown), then the description: no UDID.
+			reply = modemMsg(mmdvmGetVersion, append([]byte{2, caps1, mmdvmCapabilities2POCSAG, 99}, mmdvmIQIdent...))
+		case mmdvmGetStatus:
+			status := make([]byte, 17)
+			status[9] = 10 // M17 TX space
+			reply = modemMsg(mmdvmGetStatus, status)
+		case mmdvmSetConfig:
+			f.configLen = len(payload)
+			if len(payload) < 37 {
+				reply = nak(4)
+			} else {
+				reply = ack
+			}
+		case mmdvmSetFrequency:
+			if len(payload) < 14 {
+				reply = nak(4)
+			} else {
+				reply = ack
+			}
+		case mmdvmSetMode:
+			if len(payload) < 1 || payload[0] == mmdvmModeM17 && f.noM17 {
+				reply = nak(4)
+			} else {
+				reply = ack
+			}
+		case mmdvmM17LinkSetup, mmdvmM17Stream, mmdvmM17Packet, mmdvmM17EOT:
+			// Taken without a reply, as MMDVM-IQ does when it has room.
+			f.m17 = append(f.m17, typ)
+		default:
+			reply = nak(1)
+		}
+		f.mu.Unlock()
+		if reply != nil {
+			f.conn.WriteToUDP(reply, from)
+		}
+	}
 }
 
-func (r *udpResponder) stop() {
-	r.conn.Close()
-	<-r.done
+func (f *mmdvmIQFake) stop() {
+	f.conn.Close()
+	<-f.done
 }
 
-func (r *udpResponder) saw(typ byte) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return bytes.IndexByte(r.seen, typ) >= 0
+func (f *mmdvmIQFake) saw(typ byte) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return bytes.IndexByte(f.seen, typ) >= 0
 }
 
-// TestMMDVMOverUDP: the driver sets up a UDP modem (version, frequency,
-// config, mode), and when the modem stops answering, reports it lost and
-// sets it up again once it is back at the same address, without a restart
-// of the driver.
+// m17Frames returns the M17 frame types received so far as a string: P
+// preamble, L LSF, s stream, p packet, E EOT.
+func (f *mmdvmIQFake) m17Frames() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var s string
+	for _, typ := range f.m17 {
+		s += map[byte]string{mmdvmM17LinkSetup: "L", mmdvmM17Stream: "s", mmdvmM17Packet: "p", mmdvmM17EOT: "E"}[typ]
+	}
+	return s
+}
+
+// sendRX sends M17 frames to the driver as MMDVM-IQ's M17RX does: a
+// control byte, the 48-byte frame with its sync word, and two RSSI bytes;
+// an EOT has no payload.
+func (f *mmdvmIQFake) sendRX(t *testing.T, typ byte, data []byte) {
+	t.Helper()
+	f.mu.Lock()
+	peer := f.peer
+	f.mu.Unlock()
+	var payload []byte
+	if typ != mmdvmM17EOT {
+		syncWord := map[byte][]byte{mmdvmM17LinkSetup: m17.LSFSyncBytes, mmdvmM17Stream: m17.StreamSyncBytes}[typ]
+		payload = append(append(append([]byte{0x01}, syncWord...), data...), 0x00, 0x40)
+	}
+	if _, err := f.conn.WriteToUDP(modemMsg(typ, payload), peer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type sinkFrame struct {
+	typ  uint16
+	bits []m17.SoftBit
+}
+
+// checkRXOverUDP has the fake send an LSF, a stream frame and an EOT, and
+// checks that the driver hands them to its frame sink.
+func checkRXOverUDP(t *testing.T, f *mmdvmIQFake, frames chan sinkFrame) {
+	t.Helper()
+	data := bytes.Repeat([]byte{0xA5, 0x3C}, 23) // 46 bytes after the sync word
+	f.sendRX(t, mmdvmM17LinkSetup, data)
+	f.sendRX(t, mmdvmM17Stream, data)
+	f.sendRX(t, mmdvmM17EOT, nil)
+	for _, want := range []uint16{m17.LSFSync, m17.StreamSync, m17.EOTMarker} {
+		select {
+		case got := <-frames:
+			if got.typ != want {
+				t.Fatalf("frame sink got type %04x, want %04x", got.typ, want)
+			}
+			if want != m17.EOTMarker && !slices.Equal(got.bits, bytesToSoftBits(data)) {
+				t.Fatalf("frame %04x: soft bits differ from what the modem sent", want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("frame sink never got type %04x", want)
+		}
+	}
+}
+
+// checkTXOverUDP sends a one-frame voice stream and checks that the fake
+// gets preamble, LSF, the frame and an EOT, which needs the TX space from
+// the protocol 2 status reply.
+func checkTXOverUDP(t *testing.T, m *MMDVM, f *mmdvmIQFake, streamID uint16) {
+	t.Helper()
+	before := f.m17Frames()
+	lsf, err := m17.NewLSF("@ALL", "N0CALL", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.TransmitVoiceStream(m17.NewStreamDatagram(streamID, 0|0x8000, &lsf, make([]byte, 16))); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for strings.TrimPrefix(f.m17Frames(), before) != "LLsE" {
+		if time.Now().After(deadline) {
+			t.Fatalf("the modem got M17 frames %q, want LLsE (preamble, LSF, stream, EOT)", strings.TrimPrefix(f.m17Frames(), before))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitFor polls cond until it holds or the time is up.
+func waitFor(t *testing.T, limit time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestMMDVMOverUDP: the driver sets a protocol 2 UDP modem up (version,
+// frequency, protocol 2 config, mode), keeps it while it answers for longer
+// than the silence limit, receives and transmits M17 over it, and when the
+// modem stops answering, reports it lost and sets it up again once it is back
+// at the same address, without a restart of the driver.
 func TestMMDVMOverUDP(t *testing.T) {
 	if testing.Short() {
-		t.Skip("takes a few seconds (readVersion waits 2 s before it asks)")
+		t.Skip("takes several seconds (readVersion waits 2 s before it asks)")
 	}
+	const silence = time.Second
 	modemAddr, localAddr := freeLocal(t), freeLocal(t)
-	r := startUDPResponder(t, modemAddr)
+	f := startMMDVMIQFake(t, modemAddr, false)
 
-	m := &MMDVM{sendCmds: make(chan []byte, 10), portName: "udp " + modemAddr,
+	frames := make(chan sinkFrame, 10)
+	m := &MMDVM{sendCmds: make(chan []byte, 10), portName: "udp " + modemAddr, sleep: time.Sleep,
 		rxFrequency: 433_800_000, txFrequency: 433_500_000, config: MMDVMConfig{m17Enabled: true}}
-	m.sleep = func(time.Duration) {} // reconnect at once
 	m.openPort = func() (io.ReadWriteCloser, error) {
-		return openUDPModemPort(localAddr, modemAddr, 20*time.Millisecond, 300*time.Millisecond)
+		return openUDPModemPort(localAddr, modemAddr, 20*time.Millisecond, silence)
 	}
+	m.StartDecoding(func(typ uint16, bits []m17.SoftBit) { frames <- sinkFrame{typ, bits} })
 	if err := m.open(); err != nil {
 		t.Fatalf("open over UDP: %v", err)
 	}
-	// SetMode isn't acknowledged, so give the fake a moment to read it.
-	deadline := time.Now().Add(2 * time.Second)
-	for !r.saw(mmdvmSetMode) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
 	for _, typ := range []byte{mmdvmGetVersion, mmdvmSetFrequency, mmdvmSetConfig, mmdvmSetMode} {
-		if !r.saw(typ) {
+		if !f.saw(typ) {
 			t.Errorf("the modem never got command %02x", typ)
 		}
 	}
-	if got := m.Ident(); !strings.Contains(got, "MMDVM-IQ") {
-		t.Errorf("Ident = %q", got)
+	if got := m.Ident(); got != mmdvmIQIdent {
+		t.Errorf("Ident = %q, want %q", got, mmdvmIQIdent)
+	}
+	if m.ProtocolVersion() != 2 {
+		t.Errorf("protocol %d, want 2", m.ProtocolVersion())
 	}
 
 	done := make(chan struct{})
 	go func() { m.modemReceive(); close(done) }()
+	go m.modemSend()
 	defer func() {
 		m.Close()
 		waitReceive(t, done, 5*time.Second)
 	}()
 
-	// MMDVM-IQ stops: the driver notices from the silence.
-	r.stop()
-	deadline = time.Now().Add(5 * time.Second)
-	for !m.isGone() {
-		if time.Now().After(deadline) {
-			t.Fatal("the driver did not notice the silent modem")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// A modem that answers stays up past the silence limit.
+	waitFor(t, 2*time.Second, "no TX space from the protocol 2 status", func() bool { return m.getSpace() > 1 })
+	time.Sleep(silence + silence/2)
+	if m.isGone() {
+		t.Fatal("the driver dropped a modem that kept answering")
 	}
+	checkRXOverUDP(t, f, frames)
+	checkTXOverUDP(t, m, f, 0x1234)
 
-	// MMDVM-IQ is back: the driver sets it up again.
-	r2 := startUDPResponder(t, modemAddr)
-	defer r2.stop()
-	deadline = time.Now().Add(15 * time.Second)
-	for m.isGone() || !r2.saw(mmdvmSetMode) {
-		if time.Now().After(deadline) {
-			t.Fatal("the driver did not set the restarted modem up again")
-		}
-		time.Sleep(20 * time.Millisecond)
+	// MMDVM-IQ stops: the driver notices from the silence.
+	f.stop()
+	waitFor(t, 5*time.Second, "the driver did not notice the silent modem", m.isGone)
+
+	// MMDVM-IQ is back: the driver sets it up again, and M17 goes both ways.
+	f2 := startMMDVMIQFake(t, modemAddr, false)
+	defer f2.stop()
+	waitFor(t, 15*time.Second, "the driver did not set the restarted modem up again",
+		func() bool { return !m.isGone() && f2.saw(mmdvmSetMode) })
+	waitFor(t, 2*time.Second, "no TX space after the reconnect", func() bool { return m.getSpace() > 1 })
+	checkRXOverUDP(t, f2, frames)
+	checkTXOverUDP(t, m, f2, 0x5678)
+}
+
+// TestNewMMDVMOverUDP: NewMMDVM with Protocol=udp in the [Modem] section
+// reaches the modem over UDP and sets it up as protocol 2.
+func TestNewMMDVMOverUDP(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes a few seconds (readVersion waits 2 s before it asks)")
+	}
+	modemAddr, localAddr := freeLocal(t), freeLocal(t)
+	_, modemPort, _ := net.SplitHostPort(modemAddr)
+	_, localPort, _ := net.SplitHostPort(localAddr)
+	f := startMMDVMIQFake(t, modemAddr, false)
+	defer f.stop()
+	cfg, err := ini.Load([]byte("[Modem]\nProtocol=udp\nModemPort=" + modemPort + "\nLocalPort=" + localPort + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewMMDVM(433_800_000, 433_500_000, 0, false, cfg.Section("Modem"), true)
+	if err != nil {
+		t.Fatalf("NewMMDVM: %v", err)
+	}
+	defer m.Close()
+	if got := m.Ident(); got != mmdvmIQIdent {
+		t.Errorf("Ident = %q, want %q", got, mmdvmIQIdent)
+	}
+	if m.PortName() != "udp "+modemAddr {
+		t.Errorf("PortName = %q", m.PortName())
+	}
+	f.mu.Lock()
+	configLen := f.configLen
+	f.mu.Unlock()
+	if configLen < 37 {
+		t.Errorf("SetConfig payload %d bytes, want the protocol 2 config (37 or more)", configLen)
+	}
+	waitFor(t, 2*time.Second, "no TX space from the protocol 2 status", func() bool { return m.getSpace() > 1 })
+	checkTXOverUDP(t, m, f, 0x4242)
+}
+
+// TestMMDVMOverUDPWithoutM17: stock MMDVM-IQ (g4klx master) has no M17
+// mode; the driver refuses it at once instead of running deaf.
+func TestMMDVMOverUDPWithoutM17(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes a few seconds (readVersion waits 2 s before it asks)")
+	}
+	modemAddr, localAddr := freeLocal(t), freeLocal(t)
+	f := startMMDVMIQFake(t, modemAddr, true)
+	defer f.stop()
+	m := &MMDVM{sendCmds: make(chan []byte, 10), portName: "udp " + modemAddr, config: MMDVMConfig{m17Enabled: true}}
+	m.openPort = func() (io.ReadWriteCloser, error) {
+		return openUDPModemPort(localAddr, modemAddr, 20*time.Millisecond, time.Minute)
+	}
+	err := m.open()
+	m.getPort().Close()
+	if !errors.Is(err, ErrModemNoM17) {
+		t.Fatalf("open: %v, want ErrModemNoM17", err)
+	}
+	if !strings.Contains(err.Error(), mmdvmIQIdent) {
+		t.Errorf("error doesn't name the modem: %v", err)
+	}
+	if f.saw(mmdvmSetMode) {
+		t.Error("SetMode sent to a modem without M17")
 	}
 }

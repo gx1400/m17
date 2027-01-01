@@ -267,14 +267,14 @@ func (m *MMDVM) getPort() io.ReadWriteCloser {
 // has answered GetVersion.
 func (m *MMDVM) ProtocolVersion() int { return int(m.protocolVersion) }
 
-// Ident returns the description the modem gave in its GetVersion reply, which
-// names the hardware and its firmware version.
 // PortName is how logs refer to the modem's port: the serial device, or
 // "udp host:port" for a UDP modem.
 func (m *MMDVM) PortName() string {
 	return m.portName
 }
 
+// Ident returns the description the modem gave in its GetVersion reply, which
+// names the hardware and its firmware version.
 func (m *MMDVM) Ident() string {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -1463,9 +1463,10 @@ func (ps mmdvmPortSettings) name() string {
 }
 
 // mmdvmPortConfig reads and checks the [Modem] keys that say how the modem
-// is reached. Protocol=udp uses MMDVMHost's keys: ModemAddress and
-// LocalAddress default to 127.0.0.1, and ModemPort and LocalPort are
-// required (for MMDVM-IQ, its [Host] LocalPort and HostPort).
+// is reached. Protocol=udp uses MMDVMHost's keys: ModemPort and LocalPort are
+// required (for MMDVM-IQ, its [Host] LocalPort and HostPort), ModemAddress
+// defaults to 127.0.0.1, and LocalAddress to 127.0.0.1 for a modem on
+// loopback and to every address for one elsewhere.
 func mmdvmPortConfig(modemCfg *ini.Section) (mmdvmPortSettings, error) {
 	protocol := modemCfg.Key("Protocol").In("BAD", []string{"uart", "udp"})
 	switch protocol {
@@ -1489,14 +1490,69 @@ func mmdvmPortConfig(modemCfg *ini.Section) (mmdvmPortSettings, error) {
 		if err := errors.Join(modemPortErr, localPortErr); err != nil {
 			return mmdvmPortSettings{}, err
 		}
+		modemAddr := modemCfg.Key("ModemAddress").MustString("127.0.0.1")
+		localAddr := modemCfg.Key("LocalAddress").String()
+		modemLoopback := loopbackHost(modemAddr)
+		switch {
+		case localAddr == "" && modemLoopback:
+			localAddr = "127.0.0.1"
+		case localAddr == "":
+			// Every address: a socket bound to 127.0.0.1 can't reach
+			// another host. Connected to the modem, it still takes
+			// datagrams only from there.
+		case loopbackHost(localAddr) && net.ParseIP(modemAddr) != nil && !modemLoopback:
+			return mmdvmPortSettings{}, fmt.Errorf("modem LocalAddress %s is a loopback address, which can't reach ModemAddress %s; "+
+				"leave LocalAddress out, or set it to an address of this host on the modem's network (Protocol=udp)", localAddr, modemAddr)
+		}
+		if modemPort == localPort && sameUDPHost(localAddr, modemAddr) {
+			return mmdvmPortSettings{}, fmt.Errorf("modem ModemPort and LocalPort are both %s on the same host, so the gateway would "+
+				"talk to itself; LocalPort is MMDVM-IQ's [Host] HostPort and ModemPort its LocalPort (Protocol=udp)", modemPort)
+		}
 		return mmdvmPortSettings{
 			protocol: protocol,
-			local:    net.JoinHostPort(modemCfg.Key("LocalAddress").MustString("127.0.0.1"), localPort),
-			remote:   net.JoinHostPort(modemCfg.Key("ModemAddress").MustString("127.0.0.1"), modemPort),
+			local:    net.JoinHostPort(localAddr, localPort),
+			remote:   net.JoinHostPort(modemAddr, modemPort),
 		}, nil
 	default:
 		return mmdvmPortSettings{}, fmt.Errorf("modem Protocol value is '%s', must be 'uart' or 'udp'", modemCfg.Key("Protocol").String())
 	}
+}
+
+// loopbackHost reports whether a ModemAddress or LocalAddress is this host's
+// loopback: a loopback IP or "localhost". Other names aren't looked up.
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// sameUDPHost reports whether a local address (possibly "", every address)
+// and the modem's address are known to be the same host.
+func sameUDPHost(local, modem string) bool {
+	if loopbackHost(modem) && (local == "" || loopbackHost(local) || net.ParseIP(local).IsUnspecified()) {
+		return true
+	}
+	l, r := net.ParseIP(local), net.ParseIP(modem)
+	if l != nil && r != nil {
+		return l.Equal(r)
+	}
+	return strings.EqualFold(local, modem)
+}
+
+// MMDVMConnection says how the [Modem] section reaches an MMDVM modem, as
+// MMDVMHost reports it: connection "uart" with the serial device and its
+// speed, or "udp" with the modem's host:port and no speed.
+func MMDVMConnection(modemCfg *ini.Section) (connection, port string, speed int, err error) {
+	ps, err := mmdvmPortConfig(modemCfg)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if ps.protocol == "udp" {
+		return "udp", ps.remote, 0, nil
+	}
+	return "uart", ps.port, ps.speed, nil
 }
 
 // udpPortSetting reads a required UDP port number, 1-65535.

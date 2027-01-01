@@ -3,6 +3,7 @@ package modem
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"sync"
@@ -27,6 +28,11 @@ const mmdvmUDPDatagramLen = 2048
 // that MMDVM-IQ has stopped, and the usual reconnect takes over.
 const mmdvmUDPSilence = 3 * time.Second
 
+// mmdvmUDPDropLogEvery is how often Write logs datagrams the kernel refused
+// to send (nothing listening at the modem's address), so an outage gives a
+// few log lines rather than one per frame.
+const mmdvmUDPDropLogEvery = 10 * time.Second
+
 // errMMDVMUDPSilent is the read error for a modem that has stopped answering.
 var errMMDVMUDPSilent = errors.New("the modem has sent nothing")
 
@@ -43,15 +49,24 @@ type udpModemPort struct {
 	remote      string
 	readTimeout time.Duration
 	silence     time.Duration
-	now         func() time.Time
+	// now is the clock for the silence rule and the drop log; tests replace
+	// it. Read deadlines use the real clock.
+	now func() time.Time
 
-	// Only the driver's receive goroutine reads, but Close may run on
-	// another goroutine.
-	mu        sync.Mutex
+	// Read state. The driver reads from one goroutine at a time
+	// (NewMMDVM's, then modemReceive's, which also runs reconnect), so
+	// these need no lock. Close doesn't touch them.
 	pending   []byte
 	datagram  []byte
 	heard     bool
 	lastHeard time.Time
+
+	// Write state. The driver writes from several goroutines (modemSend's
+	// frames, modemReceive's status polls).
+	mu          sync.Mutex
+	dropped     int // datagrams not sent because the modem's port refused them
+	unlogged    int // of those, how many are not in a log line yet
+	lastDropLog time.Time
 }
 
 // openUDPModemPort binds local and sends to and receives from remote, both
@@ -67,7 +82,7 @@ func openUDPModemPort(local, remote string, readTimeout, silence time.Duration) 
 	}
 	conn, err := net.DialUDP("udp", laddr, raddr)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("modem LocalAddress/LocalPort %s to ModemAddress/ModemPort %s: %w", local, remote, err)
 	}
 	return &udpModemPort{
 		conn:        conn,
@@ -82,6 +97,11 @@ func openUDPModemPort(local, remote string, readTimeout, silence time.Duration) 
 // refused is the error a connected UDP socket reports after the modem's
 // host answered with ICMP port unreachable: nothing is listening yet, or any
 // more. It means no data, not a broken port; the silence rule decides.
+//
+// ECONNREFUSED is how Unix systems report it. Windows reports WSAECONNRESET,
+// which this doesn't match; the modem package doesn't build there anyway
+// (the SX1255 driver needs ALSA). Unmatched, a refusal on Windows would be
+// a read error, and the driver would reopen the port.
 func refused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED)
 }
@@ -90,34 +110,26 @@ func (p *udpModemPort) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
-	p.mu.Lock()
 	if len(p.pending) > 0 {
 		n := copy(b, p.pending)
 		p.pending = p.pending[n:]
-		p.mu.Unlock()
 		return n, nil
 	}
-	p.mu.Unlock()
 
-	if err := p.conn.SetReadDeadline(p.now().Add(p.readTimeout)); err != nil {
+	if err := p.conn.SetReadDeadline(time.Now().Add(p.readTimeout)); err != nil {
 		return 0, err
 	}
 	n, err := p.conn.Read(p.datagram)
 	switch {
 	case err == nil && n > 0:
-		p.mu.Lock()
 		p.heard = true
 		p.lastHeard = p.now()
 		p.pending = append(p.pending[:0], p.datagram[:n]...)
 		c := copy(b, p.pending)
 		p.pending = p.pending[c:]
-		p.mu.Unlock()
 		return c, nil
 	case err == nil, errors.Is(err, os.ErrDeadlineExceeded), refused(err):
-		p.mu.Lock()
-		silent := p.heard && p.now().Sub(p.lastHeard) > p.silence
-		p.mu.Unlock()
-		if silent {
+		if p.heard && p.now().Sub(p.lastHeard) > p.silence {
 			return 0, fmt.Errorf("udp %s: %w for %v", p.remote, errMMDVMUDPSilent, p.silence)
 		}
 		return 0, nil
@@ -127,14 +139,39 @@ func (p *udpModemPort) Read(b []byte) (int, error) {
 }
 
 // Write sends b as one datagram. A refusal (nothing listening at the modem's
-// address) is not an error: UDP is fire and forget, and the driver notices a
-// missing modem from its silence.
+// address) is not an error: UDP is fire and forget, the driver notices a
+// missing modem from its silence, and setting the modem up must be able to
+// retry GetVersion until it starts. The datagram was not sent, though, so it
+// is counted and logged, at most every mmdvmUDPDropLogEvery.
 func (p *udpModemPort) Write(b []byte) (int, error) {
 	n, err := p.conn.Write(b)
 	if err != nil && refused(err) {
+		p.noteDropped()
 		return len(b), nil
 	}
 	return n, err
+}
+
+// noteDropped counts a datagram the kernel refused to send and logs the
+// count now and then.
+func (p *udpModemPort) noteDropped() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dropped++
+	p.unlogged++
+	now := p.now()
+	if p.lastDropLog.IsZero() || now.Sub(p.lastDropLog) >= mmdvmUDPDropLogEvery {
+		log.Printf("[WARN] udp %s: nothing is listening at the modem's address; %d datagram(s) to the modem not sent", p.remote, p.unlogged)
+		p.unlogged = 0
+		p.lastDropLog = now
+	}
+}
+
+// droppedCount is how many datagrams Write could not send.
+func (p *udpModemPort) droppedCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dropped
 }
 
 func (p *udpModemPort) Close() error {
