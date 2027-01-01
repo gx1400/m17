@@ -25,6 +25,10 @@ var (
 	ErrMMDVMReadTimeout         = errors.New("read timeout")
 	ErrUnsupportedModemProtocol = errors.New("unsupported MMDVM protocol version")
 	ErrModemNAK                 = errors.New("modem returned NAK")
+	// ErrModemNoM17 is for a modem whose firmware has no M17 mode.
+	ErrModemNoM17 = errors.New("the modem's firmware has no M17 mode")
+	// errModemNoReply is for a command the modem neither ACKed nor NAKed.
+	errModemNoReply = errors.New("modem not responding")
 )
 
 var mmdvmValidSpeeds = []int{1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800}
@@ -227,6 +231,13 @@ func (m *MMDVM) open() error {
 	err = m.readVersion()
 	if err != nil {
 		return err
+	}
+	// Protocol 2 firmware lists its modes. Without M17 (stock MMDVM-IQ,
+	// for one) it would take the config and then hear and send nothing.
+	// Protocol 1 firmware lists none; setMode finds out instead.
+	if m.protocolVersion == 2 && m.capabilities[0]&mmdvmCapabilities1M17 == 0 {
+		return fmt.Errorf("%w: %q (modes %02x %02x); it needs firmware built with M17",
+			ErrModemNoM17, m.Ident(), m.capabilities[0], m.capabilities[1])
 	}
 	err = m.setFrequency(m.rxFrequency, m.txFrequency, m.rfLevel)
 	if errors.Is(err, ErrModemNAK) {
@@ -621,15 +632,16 @@ retry:
 		}
 		if err == nil && responseType == mmdvmGetVersion {
 			log.Printf("[DEBUG] GetVersion response: [% x]", buf)
-			// Protocol 2 puts capabilities, CPU type and UDID ahead of the
-			// description.
+			// Protocol 2 puts capabilities and the CPU type ahead of the
+			// description, and the MMDVM firmware a 16-byte UDID after
+			// them; MMDVM-IQ, which runs on no particular CPU, sends none.
 			var description []byte
 			switch {
-			case len(buf) == 0 || buf[0] == 2 && len(buf) < 20:
+			case len(buf) == 0 || buf[0] == 2 && len(buf) < mmdvmVersion2DescriptionOffset(buf):
 				log.Printf("[WARN] GetVersion response too short: %d bytes", len(buf))
 				continue
 			case buf[0] == 2:
-				description = buf[20:]
+				description = buf[mmdvmVersion2DescriptionOffset(buf):]
 			default:
 				description = buf[1:]
 			}
@@ -701,6 +713,24 @@ retry:
 	}
 	log.Printf("[INFO] %s", modeText)
 	return nil
+}
+
+// mmdvmVersion2DescriptionOffset is where the description starts in a
+// protocol 2 GetVersion payload: [2, caps1, caps2, CPU, UDID..., description].
+// The MMDVM firmware reports CPU 0 (Atmel), 1 (NXP) or 2 (ST-Micro) and
+// always reserves 16 bytes for the UDID (STM32 fills 12 of them). MMDVM-IQ
+// reports 99 (unknown) and no UDID. A payload too short to hold the CPU byte
+// gets the offset of the UDID layout, so the caller's length check fails.
+func mmdvmVersion2DescriptionOffset(buf []byte) int {
+	if len(buf) < 4 {
+		return 20
+	}
+	switch buf[3] {
+	case 0, 1, 2:
+		return 20
+	default:
+		return 4
+	}
 }
 
 // mmdvmHWTypeFromDescription identifies the board from the description in its
@@ -997,10 +1027,24 @@ func (m *MMDVM) setProtocol2Config() error {
 	return err
 }
 
+// setMode puts the modem in mode and reads its answer. The MMDVM firmware,
+// MMDVM_HS and MMDVM-IQ ACK it, or NAK a mode their firmware doesn't have:
+// that is the only sign that protocol 1 firmware lacks M17. A modem that
+// doesn't answer at all is logged and used anyway, as before.
 func (m *MMDVM) setMode(mode byte) error {
 	log.Printf("[DEBUG] setMode(%02x)", mode)
 	cmd := []byte{mmdvmFrameStart, 4, mmdvmSetMode, mode}
-	_, err := m.getPort().Write(cmd)
+	if _, err := m.getPort().Write(cmd); err != nil {
+		return fmt.Errorf("error writing SetMode cmd: %w", err)
+	}
+	err := m.waitReply()
+	switch {
+	case errors.Is(err, ErrModemNAK) && mode == mmdvmModeM17:
+		return fmt.Errorf("the modem refused M17 mode: %w (%w)", ErrModemNoM17, err)
+	case errors.Is(err, errModemNoReply):
+		log.Printf("[WARN] The modem did not answer SetMode %02x; going on", mode)
+		return nil
+	}
 	return err
 }
 
@@ -1009,6 +1053,16 @@ func (m *MMDVM) setMode(mode byte) error {
 // hotspot started while its receiver hears M17 traffic gets them ahead of
 // the ACK.
 func (m *MMDVM) getEmptyResponse() error {
+	err := m.waitReply()
+	if errors.Is(err, errModemNoReply) {
+		log.Printf("[ERROR] Modem not responding to command")
+	}
+	return err
+}
+
+// waitReply is getEmptyResponse without the log line for a missing reply,
+// which it returns as errModemNoReply.
+func (m *MMDVM) waitReply() error {
 	deadline := time.Now().Add(modemReplyTimeoutMMDVM)
 	for time.Now().Before(deadline) {
 		responseType, buf, err := m.getResponse()
@@ -1024,8 +1078,7 @@ func (m *MMDVM) getEmptyResponse() error {
 			return ErrModemNAK
 		}
 	}
-	log.Printf("[ERROR] Modem not responding to command")
-	return errors.New("modem not responding")
+	return errModemNoReply
 }
 
 // modemReplyTimeoutMMDVM bounds the wait for the modem's reply to a command.
