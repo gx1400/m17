@@ -258,6 +258,12 @@ func (m *MMDVM) ProtocolVersion() int { return int(m.protocolVersion) }
 
 // Ident returns the description the modem gave in its GetVersion reply, which
 // names the hardware and its firmware version.
+// PortName is how logs refer to the modem's port: the serial device, or
+// "udp host:port" for a UDP modem.
+func (m *MMDVM) PortName() string {
+	return m.portName
+}
+
 func (m *MMDVM) Ident() string {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -726,7 +732,11 @@ func mmdvmHWTypeFromDescription(description []byte) byte {
 func (m *MMDVM) setFrequency(rxFreq, txFreq uint32, rfLevel byte) error {
 	log.Printf("[DEBUG] setFrequency(%d, %d, RF level %d)", rxFreq, txFreq, rfLevel)
 
-	cmd := make([]byte, 13)
+	// 17 bytes, as MMDVMHost sends it: MMDVM repeater firmware and MMDVM-IQ
+	// NAK a SetFrequency without the POCSAG frequency (the last 4 bytes).
+	// MMDVM_HS reads it too. POCSAG isn't used here, so it's the TX
+	// frequency, which the firmware already accepts as in band.
+	cmd := make([]byte, 17)
 	cmd[0] = mmdvmFrameStart
 	cmd[1] = byte(len(cmd))
 	cmd[2] = mmdvmSetFrequency
@@ -745,6 +755,11 @@ func (m *MMDVM) setFrequency(rxFreq, txFreq uint32, rfLevel byte) error {
 	// MMDVM_HS firmware takes the RF power from this byte, and uses full
 	// power when it's missing. Repeater firmware ignores it.
 	cmd[12] = rfLevel
+
+	cmd[13] = byte((txFreq >> 0) & 0xFF)
+	cmd[14] = byte((txFreq >> 8) & 0xFF)
+	cmd[15] = byte((txFreq >> 16) & 0xFF)
+	cmd[16] = byte((txFreq >> 24) & 0xFF)
 
 	_, err := m.getPort().Write(cmd)
 	if err != nil {

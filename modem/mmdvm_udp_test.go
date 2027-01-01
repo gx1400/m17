@@ -341,6 +341,14 @@ func startUDPResponder(t *testing.T, addr string) *udpResponder {
 			switch b[2] {
 			case mmdvmGetVersion:
 				reply = modemMsg(mmdvmGetVersion, append([]byte{1}, "MMDVM-IQ 20261230 (fake)"...))
+			case mmdvmSetFrequency:
+				// As MMDVM-IQ and the MMDVM repeater firmware: NAK
+				// (reason 4) without the POCSAG frequency.
+				if n < 17 {
+					reply = modemMsg(mmdvmNAK, []byte{b[2], 4})
+				} else {
+					reply = modemMsg(mmdvmACK, []byte{b[2]})
+				}
 			case mmdvmGetStatus:
 				reply = modemMsg(mmdvmGetStatus, []byte{0x40, 0, 0, 0, 0, 0, 0, 0, 10})
 			default:
