@@ -53,10 +53,11 @@ func TestOpenSendsRFLevel(t *testing.T) {
 	if err := m.open(); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	want := []byte{mmdvmFrameStart, 13, mmdvmSetFrequency, 0,
+	want := []byte{mmdvmFrameStart, 17, mmdvmSetFrequency, 0,
 		0xC0, 0x9B, 0x2A, 0x1A, // 439000000, little-endian
 		0x80, 0x50, 0xDE, 0x19, // 434000000
-		128}
+		128,
+		0x80, 0x50, 0xDE, 0x19} // POCSAG frequency: the TX frequency
 	if string(got) != string(want) {
 		t.Errorf("SetFrequency\n got % x\nwant % x", got, want)
 	}
