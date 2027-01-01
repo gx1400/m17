@@ -21,7 +21,7 @@ This page lists every key the gateway reads, what it does, which modems use it, 
 | `cc1200` (default) | CC1200 HAT | UART, plus two GPIOs for reset and boot mode |
 | `cc1200v2` | Same as `cc1200`; an alias | |
 | `sx1255` | SX1255 HAT | SPI for control, I2S (ALSA) for samples, one GPIO for reset |
-| `mmdvm` | MMDVM_HS hotspot boards, MMDVM repeater boards | UART |
+| `mmdvm` | MMDVM_HS hotspot boards, MMDVM repeater boards, MMDVM-IQ (SDRs) | UART, or UDP for MMDVM-IQ |
 | `dummy` | None: symbols on stdin and stdout, for testing | |
 
 Summary of which keys each modem uses (details in the sections below):
@@ -33,7 +33,8 @@ Summary of which keys each modem uses (details in the sections below):
 | `[Radio] AFC` | ✓ | not needed | not needed |
 | `[Radio] FrequencyCorr` | ✓ (firmware units) | ✓ (Hz) | ✓ (Hz) |
 | `[Radio] Duplex` | must be `false` | ✓ | ✓ |
-| `[Modem] Port`, `Speed` | ✓ | | ✓ |
+| `[Modem] Port`, `Speed` | ✓ | | ✓ (UART) |
+| `[Modem] ModemAddress`, `ModemPort`, `LocalAddress`, `LocalPort` | | | ✓ (UDP) |
 | `[Modem] NRSTPin`, `Boot0Pin`, `ZMQPort` | ✓ | | |
 | `[Modem] Protocol`, `RXInvert` … `TXHang`, `RFLevel` | | | ✓ |
 | `[Modem] SPIDevice` … `RawIQSeconds` | | ✓ | |
@@ -155,9 +156,13 @@ These match MMDVMHost's settings of the same names.
 
 | Key | Required | Default | Values | What it does |
 |---|---|---|---|---|
-| `Protocol` | yes | | `uart` | How the board is connected. Only UART is supported. |
-| `Port` | yes | | A serial device, e.g. `/dev/ttyAMA0` | The board's UART. |
-| `Speed` | yes | | `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`, `230400` or `460800` | UART speed. MMDVM_HS boards typically use 115200 or 460800; it must match the firmware. |
+| `Protocol` | yes | | `uart` or `udp` | How the modem is connected: a serial port, or UDP for a modem that runs as a program, such as [MMDVM-IQ](https://github.com/g4klx/MMDVM-IQ) on an SDR. |
+| `Port` | with `uart` | | A serial device, e.g. `/dev/ttyAMA0` | The board's UART. |
+| `Speed` | with `uart` | | `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`, `230400` or `460800` | UART speed. MMDVM_HS boards typically use 115200 or 460800; it must match the firmware. |
+| `ModemAddress` | no | `127.0.0.1` | Host name or address | With `udp`: where the modem listens. |
+| `ModemPort` | with `udp` | | 1–65535 | With `udp`: the modem's port, MMDVM-IQ's `[Host] LocalPort` (3334 in its sample). |
+| `LocalAddress` | no | `127.0.0.1` | Address | With `udp`: the address the gateway binds. |
+| `LocalPort` | with `udp` | | 1–65535 | With `udp`: the gateway's port, MMDVM-IQ's `[Host] HostPort` (3335 in its sample). The gateway only accepts datagrams from `ModemAddress:ModemPort`. |
 | `RXInvert` | no | `false` | Boolean | Invert the received signal. |
 | `TXInvert` | no | `true` | Boolean | Invert the transmitted signal. |
 | `PTTInvert` | no | `false` | Boolean | Invert the PTT line (repeater boards). |
@@ -171,6 +176,8 @@ These match MMDVMHost's settings of the same names.
 | `RFLevel` | no | `100` | Percent, 0–100; fractions allowed. Outside the range is a configuration error | MMDVM_HS transmit power, sent to the firmware as 0–255, which sets the ADF7021's power amplifier (0–63). It's not in dB, and the actual output depends on the board. Repeater boards ignore it: the attached radio sets their power. m17-gateway 0.9.5 and earlier didn't send it, so MMDVM_HS boards always transmitted at full power. |
 
 `[Radio] Power` and `AFC` aren't used by MMDVM boards and can be left out. `[Radio] Duplex` is sent to the board, so set it to match: duplex hotspot boards and repeaters `true`, simplex hotspots `false`.
+
+Over UDP there's no disconnect to detect, so a modem that has answered once and then sends nothing for 3 seconds is treated as lost: the gateway logs *Lost the modem* and keeps trying to set it up again, as it does when a serial board is unplugged. The modem answers the gateway's status request every 250 ms, so this only happens when it has stopped.
 
 ### Dummy (`dummy`)
 

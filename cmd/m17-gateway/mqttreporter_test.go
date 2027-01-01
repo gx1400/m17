@@ -334,6 +334,37 @@ func TestSX1255ModemMessage(t *testing.T) {
 	}
 }
 
+// TestUDPModemMessage: an MMDVM modem reached over UDP (MMDVM-IQ) is
+// reported as MMDVMHost reports one: connection "udp" and the modem's
+// address as the port, with no speed.
+func TestUDPModemMessage(t *testing.T) {
+	cfg, err := ini.Load([]byte("[Modem]\nType=mmdvm\nProtocol=udp\nModemPort=3334\nLocalPort=3335\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := config{modemType: "mmdvm", modemCfg: cfg.Section("Modem")}
+	mi := c.modemInfo(identModem{ident: "MMDVM-IQ 20261230"})
+	if mi.connection != "udp" || mi.port != "127.0.0.1:3334" || mi.speed != 0 {
+		t.Errorf("modemInfo = %+v, want connection udp, port 127.0.0.1:3334, no speed", mi)
+	}
+	r, p := testReporter(t)
+	r.starting("mmdvm", mi)
+	found := false
+	for _, m := range events(p) {
+		checkSchema(t, m.Payload)
+		if !strings.HasPrefix(m.Payload, `{"Modem":`) {
+			continue
+		}
+		found = true
+		if !strings.Contains(m.Payload, `"connection":"udp"`) || !strings.Contains(m.Payload, `"port":"127.0.0.1:3334"`) {
+			t.Errorf("want connection udp and the modem address: %s", m.Payload)
+		}
+	}
+	if !found {
+		t.Error("no Modem message")
+	}
+}
+
 // TestLinkEvents maps the reflector client's events.
 func TestLinkEvents(t *testing.T) {
 	r, p := testReporter(t)

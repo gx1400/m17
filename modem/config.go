@@ -101,7 +101,7 @@ func CheckConfig(t string, sec *ini.Section) error {
 		_, err := cc1200Settings(sec)
 		errs = append(errs, err)
 	case "mmdvm":
-		_, _, _, _, err := mmdvmSettings(sec, false)
+		_, _, _, err := mmdvmSettings(sec, false)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

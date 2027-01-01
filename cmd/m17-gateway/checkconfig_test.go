@@ -51,6 +51,11 @@ func TestCheckConfig(t *testing.T) {
 			[]string{`error: modem Boot0Pin is "twenty", must be a whole number`}, ""},
 		{"MMDVM range", []string{"Type=cc1200", "Type=mmdvm\nProtocol=uart\nTXLevel=150"}, 1,
 			[]string{"error: modem TXLevel is 150, must be between 0 and 100%"}, ""},
+		{"MMDVM over UDP", []string{"Type=cc1200", "Type=mmdvm\nProtocol=udp\nModemPort=3334\nLocalPort=3335"}, 0, nil, "error"},
+		{"MMDVM over UDP without LocalPort", []string{"Type=cc1200", "Type=mmdvm\nProtocol=udp\nModemPort=3334"}, 1,
+			[]string{"error: modem LocalPort value is '', must be a port number from 1 to 65535 (Protocol=udp)"}, ""},
+		{"MMDVM unknown protocol", []string{"Type=cc1200", "Type=mmdvm\nProtocol=i2c"}, 1,
+			[]string{"error: modem Protocol value is 'i2c', must be 'uart' or 'udp'"}, ""},
 		{"SX1255 gain not a number", []string{"Type=cc1200", "Type=sx1255\nMixerGain=loud"}, 1,
 			[]string{`error: modem MixerGain is "loud", must be a number`}, "Power"},
 		// The reflector must be in a host file, or the gateway won't start
