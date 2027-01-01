@@ -352,11 +352,12 @@ func main() {
 		}
 		log.Printf("[INFO] Connected to CC1200 modem on %s", cfg.modemCfg.Key("Port").String())
 	case "mmdvm":
-		mdm, err = modem.NewMMDVM(cfg.rxFrequency, cfg.txFrequency, cfg.frequencyCorr, cfg.afc, cfg.modemCfg, cfg.duplex)
+		mmdvm, err := modem.NewMMDVM(cfg.rxFrequency, cfg.txFrequency, cfg.frequencyCorr, cfg.afc, cfg.modemCfg, cfg.duplex)
 		if err != nil {
 			log.Fatalf("[ERROR] Error creating MMDVM modem: %v", err)
 		}
-		log.Printf("[INFO] Connected to MMDVM modem on %s", cfg.modemCfg.Key("Port").String())
+		mdm = mmdvm
+		log.Printf("[INFO] Connected to MMDVM modem on %s", mmdvm.PortName())
 	case "sx1255":
 		mdm, err = modem.NewSX1255(cfg.rxFrequency, cfg.txFrequency, cfg.frequencyCorr, cfg.modemCfg, cfg.duplex)
 		if err != nil {

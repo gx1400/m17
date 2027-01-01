@@ -28,7 +28,7 @@ type reporter interface {
 type modemInfo struct {
 	ident      string
 	protocol   int    // MMDVM protocol version; 0 for other modems
-	connection string // uart; "" for the SX1255 (see modemInfo) and the dummy modem
+	connection string // uart or udp; "" for the SX1255 (see modemInfo) and the dummy modem
 	port       string
 	speed      int
 }
@@ -215,7 +215,10 @@ func (c config) reporter() reporter {
 func (c config) modemInfo(mdm modem.Modem) modemInfo {
 	mi := modemInfo{ident: mdm.Ident()}
 	switch c.modemType {
-	case "cc1200", "cc1200v2", "mmdvm":
+	case "mmdvm":
+		// From the modem package, which owns the keys and their defaults.
+		mi.connection, mi.port, mi.speed, _ = modem.MMDVMConnection(c.modemCfg)
+	case "cc1200", "cc1200v2":
 		mi.connection = "uart"
 		mi.port = c.modemCfg.Key("Port").String()
 		mi.speed = c.modemCfg.Key("Speed").MustInt(0)

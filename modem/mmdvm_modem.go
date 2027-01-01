@@ -8,7 +8,9 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,10 @@ var (
 	ErrMMDVMReadTimeout         = errors.New("read timeout")
 	ErrUnsupportedModemProtocol = errors.New("unsupported MMDVM protocol version")
 	ErrModemNAK                 = errors.New("modem returned NAK")
+	// ErrModemNoM17 is for a modem whose firmware has no M17 mode.
+	ErrModemNoM17 = errors.New("the modem's firmware has no M17 mode")
+	// errModemNoReply is for a command the modem neither ACKed nor NAKed.
+	errModemNoReply = errors.New("modem not responding")
 )
 
 var mmdvmValidSpeeds = []int{1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800}
@@ -130,7 +136,7 @@ type MMDVM struct {
 	config    MMDVMConfig
 
 	// What it takes to open the port and set the modem up again.
-	portName    string
+	portName    string // for logs: the serial device, or "udp host:port"
 	speed       int
 	rxFrequency uint32
 	txFrequency uint32
@@ -172,14 +178,14 @@ func NewMMDVM(
 	afc bool,
 	modemCfg *ini.Section,
 	duplex bool) (*MMDVM, error) {
-	port, speed, rfLevel, config, err := mmdvmSettings(modemCfg, duplex)
+	ps, rfLevel, config, err := mmdvmSettings(modemCfg, duplex)
 	if err != nil {
 		return nil, err
 	}
 
 	m := &MMDVM{
-		portName:    port,
-		speed:       speed,
+		portName:    ps.name(),
+		speed:       ps.speed,
 		rxFrequency: rxFrequency + uint32(frequencyCorr),
 		txFrequency: txFrequency + uint32(frequencyCorr),
 		rfLevel:     rfLevel,
@@ -189,7 +195,10 @@ func NewMMDVM(
 		config:      config,
 	}
 	m.openPort = func() (io.ReadWriteCloser, error) {
-		p, err := serial.Open(m.portName, &serial.Mode{BaudRate: m.speed})
+		if ps.protocol == "udp" {
+			return openUDPModemPort(ps.local, ps.remote, mmdvmReadTimeout, mmdvmUDPSilence)
+		}
+		p, err := serial.Open(ps.port, &serial.Mode{BaudRate: m.speed})
 		if err != nil {
 			return nil, err
 		}
@@ -223,6 +232,13 @@ func (m *MMDVM) open() error {
 	if err != nil {
 		return err
 	}
+	// Protocol 2 firmware lists its modes. Without M17 (stock MMDVM-IQ,
+	// for one) it would take the config and then hear and send nothing.
+	// Protocol 1 firmware lists none; setMode finds out instead.
+	if m.protocolVersion == 2 && m.capabilities[0]&mmdvmCapabilities1M17 == 0 {
+		return fmt.Errorf("%w: %q (modes %02x %02x); it needs firmware built with M17",
+			ErrModemNoM17, m.Ident(), m.capabilities[0], m.capabilities[1])
+	}
 	err = m.setFrequency(m.rxFrequency, m.txFrequency, m.rfLevel)
 	if errors.Is(err, ErrModemNAK) {
 		// MMDVM_HS firmware refuses frequencies outside its bands
@@ -250,6 +266,12 @@ func (m *MMDVM) getPort() io.ReadWriteCloser {
 // ProtocolVersion is the modem's protocol version (1 or 2), known once it
 // has answered GetVersion.
 func (m *MMDVM) ProtocolVersion() int { return int(m.protocolVersion) }
+
+// PortName is how logs refer to the modem's port: the serial device, or
+// "udp host:port" for a UDP modem.
+func (m *MMDVM) PortName() string {
+	return m.portName
+}
 
 // Ident returns the description the modem gave in its GetVersion reply, which
 // names the hardware and its firmware version.
@@ -610,15 +632,16 @@ retry:
 		}
 		if err == nil && responseType == mmdvmGetVersion {
 			log.Printf("[DEBUG] GetVersion response: [% x]", buf)
-			// Protocol 2 puts capabilities, CPU type and UDID ahead of the
-			// description.
+			// Protocol 2 puts capabilities and the CPU type ahead of the
+			// description, and the MMDVM firmware a 16-byte UDID after
+			// them; MMDVM-IQ, which runs on no particular CPU, sends none.
 			var description []byte
 			switch {
-			case len(buf) == 0 || buf[0] == 2 && len(buf) < 20:
+			case len(buf) == 0 || buf[0] == 2 && len(buf) < mmdvmVersion2DescriptionOffset(buf):
 				log.Printf("[WARN] GetVersion response too short: %d bytes", len(buf))
 				continue
 			case buf[0] == 2:
-				description = buf[20:]
+				description = buf[mmdvmVersion2DescriptionOffset(buf):]
 			default:
 				description = buf[1:]
 			}
@@ -690,6 +713,24 @@ retry:
 	}
 	log.Printf("[INFO] %s", modeText)
 	return nil
+}
+
+// mmdvmVersion2DescriptionOffset is where the description starts in a
+// protocol 2 GetVersion payload: [2, caps1, caps2, CPU, UDID..., description].
+// The MMDVM firmware reports CPU 0 (Atmel), 1 (NXP) or 2 (ST-Micro) and
+// always reserves 16 bytes for the UDID (STM32 fills 12 of them). MMDVM-IQ
+// reports 99 (unknown) and no UDID. A payload too short to hold the CPU byte
+// gets the offset of the UDID layout, so the caller's length check fails.
+func mmdvmVersion2DescriptionOffset(buf []byte) int {
+	if len(buf) < 4 {
+		return 20
+	}
+	switch buf[3] {
+	case 0, 1, 2:
+		return 20
+	default:
+		return 4
+	}
 }
 
 // mmdvmHWTypeFromDescription identifies the board from the description in its
@@ -986,10 +1027,24 @@ func (m *MMDVM) setProtocol2Config() error {
 	return err
 }
 
+// setMode puts the modem in mode and reads its answer. The MMDVM firmware,
+// MMDVM_HS and MMDVM-IQ ACK it, or NAK a mode their firmware doesn't have:
+// that is the only sign that protocol 1 firmware lacks M17. A modem that
+// doesn't answer at all is logged and used anyway, as before.
 func (m *MMDVM) setMode(mode byte) error {
 	log.Printf("[DEBUG] setMode(%02x)", mode)
 	cmd := []byte{mmdvmFrameStart, 4, mmdvmSetMode, mode}
-	_, err := m.getPort().Write(cmd)
+	if _, err := m.getPort().Write(cmd); err != nil {
+		return fmt.Errorf("error writing SetMode cmd: %w", err)
+	}
+	err := m.waitReply()
+	switch {
+	case errors.Is(err, ErrModemNAK) && mode == mmdvmModeM17:
+		return fmt.Errorf("the modem refused M17 mode: %w (%w)", ErrModemNoM17, err)
+	case errors.Is(err, errModemNoReply):
+		log.Printf("[WARN] The modem did not answer SetMode %02x; going on", mode)
+		return nil
+	}
 	return err
 }
 
@@ -998,6 +1053,16 @@ func (m *MMDVM) setMode(mode byte) error {
 // hotspot started while its receiver hears M17 traffic gets them ahead of
 // the ACK.
 func (m *MMDVM) getEmptyResponse() error {
+	err := m.waitReply()
+	if errors.Is(err, errModemNoReply) {
+		log.Printf("[ERROR] Modem not responding to command")
+	}
+	return err
+}
+
+// waitReply is getEmptyResponse without the log line for a missing reply,
+// which it returns as errModemNoReply.
+func (m *MMDVM) waitReply() error {
 	deadline := time.Now().Add(modemReplyTimeoutMMDVM)
 	for time.Now().Before(deadline) {
 		responseType, buf, err := m.getResponse()
@@ -1013,8 +1078,7 @@ func (m *MMDVM) getEmptyResponse() error {
 			return ErrModemNAK
 		}
 	}
-	log.Printf("[ERROR] Modem not responding to command")
-	return errors.New("modem not responding")
+	return errModemNoReply
 }
 
 // modemReplyTimeoutMMDVM bounds the wait for the modem's reply to a command.
@@ -1380,21 +1444,130 @@ func (m *MMDVM) sendToModem(cmd []byte) {
 	m.lastTXData = time.Now()
 }
 
+// mmdvmPortSettings says how an MMDVM modem is reached: a serial port
+// (Protocol=uart) or UDP (Protocol=udp, as MMDVMHost, for MMDVM-IQ).
+type mmdvmPortSettings struct {
+	protocol string // "uart" or "udp"
+	port     string // uart: the serial device
+	speed    int    // uart: the baud rate
+	local    string // udp: host:port to bind
+	remote   string // udp: the modem's host:port
+}
+
+// name is how logs refer to the port.
+func (ps mmdvmPortSettings) name() string {
+	if ps.protocol == "udp" {
+		return "udp " + ps.remote
+	}
+	return ps.port
+}
+
+// mmdvmPortConfig reads and checks the [Modem] keys that say how the modem
+// is reached. Protocol=udp uses MMDVMHost's keys: ModemPort and LocalPort are
+// required (for MMDVM-IQ, its [Host] LocalPort and HostPort), ModemAddress
+// defaults to 127.0.0.1, and LocalAddress to 127.0.0.1 for a modem on
+// loopback and to every address for one elsewhere.
+func mmdvmPortConfig(modemCfg *ini.Section) (mmdvmPortSettings, error) {
+	protocol := modemCfg.Key("Protocol").In("BAD", []string{"uart", "udp"})
+	switch protocol {
+	case "uart":
+		var portErr error
+		port := modemCfg.Key("Port").String()
+		if port == "" {
+			portErr = errors.New("modem Port must have a value")
+		}
+		speed, speedErr := modemCfg.Key("Speed").Int()
+		if speedErr == nil && !slices.Contains(mmdvmValidSpeeds, speed) {
+			speedErr = fmt.Errorf("modem Speed value is %d, must be one of %d", speed, mmdvmValidSpeeds)
+		}
+		if err := errors.Join(portErr, speedErr); err != nil {
+			return mmdvmPortSettings{}, err
+		}
+		return mmdvmPortSettings{protocol: protocol, port: port, speed: speed}, nil
+	case "udp":
+		modemPort, modemPortErr := udpPortSetting(modemCfg, "ModemPort")
+		localPort, localPortErr := udpPortSetting(modemCfg, "LocalPort")
+		if err := errors.Join(modemPortErr, localPortErr); err != nil {
+			return mmdvmPortSettings{}, err
+		}
+		modemAddr := modemCfg.Key("ModemAddress").MustString("127.0.0.1")
+		localAddr := modemCfg.Key("LocalAddress").String()
+		modemLoopback := loopbackHost(modemAddr)
+		switch {
+		case localAddr == "" && modemLoopback:
+			localAddr = "127.0.0.1"
+		case localAddr == "":
+			// Every address: a socket bound to 127.0.0.1 can't reach
+			// another host. Connected to the modem, it still takes
+			// datagrams only from there.
+		case loopbackHost(localAddr) && net.ParseIP(modemAddr) != nil && !modemLoopback:
+			return mmdvmPortSettings{}, fmt.Errorf("modem LocalAddress %s is a loopback address, which can't reach ModemAddress %s; "+
+				"leave LocalAddress out, or set it to an address of this host on the modem's network (Protocol=udp)", localAddr, modemAddr)
+		}
+		if modemPort == localPort && sameUDPHost(localAddr, modemAddr) {
+			return mmdvmPortSettings{}, fmt.Errorf("modem ModemPort and LocalPort are both %s on the same host, so the gateway would "+
+				"talk to itself; LocalPort is MMDVM-IQ's [Host] HostPort and ModemPort its LocalPort (Protocol=udp)", modemPort)
+		}
+		return mmdvmPortSettings{
+			protocol: protocol,
+			local:    net.JoinHostPort(localAddr, localPort),
+			remote:   net.JoinHostPort(modemAddr, modemPort),
+		}, nil
+	default:
+		return mmdvmPortSettings{}, fmt.Errorf("modem Protocol value is '%s', must be 'uart' or 'udp'", modemCfg.Key("Protocol").String())
+	}
+}
+
+// loopbackHost reports whether a ModemAddress or LocalAddress is this host's
+// loopback: a loopback IP or "localhost". Other names aren't looked up.
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// sameUDPHost reports whether a local address (possibly "", every address)
+// and the modem's address are known to be the same host.
+func sameUDPHost(local, modem string) bool {
+	if loopbackHost(modem) && (local == "" || loopbackHost(local) || net.ParseIP(local).IsUnspecified()) {
+		return true
+	}
+	l, r := net.ParseIP(local), net.ParseIP(modem)
+	if l != nil && r != nil {
+		return l.Equal(r)
+	}
+	return strings.EqualFold(local, modem)
+}
+
+// MMDVMConnection says how the [Modem] section reaches an MMDVM modem, as
+// MMDVMHost reports it: connection "uart" with the serial device and its
+// speed, or "udp" with the modem's host:port and no speed.
+func MMDVMConnection(modemCfg *ini.Section) (connection, port string, speed int, err error) {
+	ps, err := mmdvmPortConfig(modemCfg)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if ps.protocol == "udp" {
+		return "udp", ps.remote, 0, nil
+	}
+	return "uart", ps.port, ps.speed, nil
+}
+
+// udpPortSetting reads a required UDP port number, 1-65535.
+func udpPortSetting(sec *ini.Section, key string) (string, error) {
+	v := sec.Key(key).String()
+	n, err := strconv.Atoi(v)
+	if v == "" || err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("modem %s value is '%s', must be a port number from 1 to 65535 (Protocol=udp)", key, v)
+	}
+	return v, nil
+}
+
 // mmdvmSettings reads and checks the [Modem] settings of an MMDVM modem.
-func mmdvmSettings(modemCfg *ini.Section, duplex bool) (port string, speed int, rfLevel byte, config MMDVMConfig, err error) {
-	var protocolErr, portErr error
-	protocol := modemCfg.Key("Protocol").In("BAD", []string{"uart"})
-	if protocol == "BAD" {
-		protocolErr = fmt.Errorf("modem Protocol value is '%s', must be 'uart'", modemCfg.Key("Protocol").String())
-	}
-	port = modemCfg.Key("Port").String()
-	if port == "" {
-		portErr = errors.New("modem Port must have a value")
-	}
-	speed, speedErr := modemCfg.Key("Speed").Int()
-	if speedErr == nil && !slices.Contains(mmdvmValidSpeeds, speed) {
-		speedErr = fmt.Errorf("modem Speed value is %d, must be one of %d", speed, mmdvmValidSpeeds)
-	}
+func mmdvmSettings(modemCfg *ini.Section, duplex bool) (ps mmdvmPortSettings, rfLevel byte, config MMDVMConfig, err error) {
+	ps, portErr := mmdvmPortConfig(modemCfg)
 	// Defaults here are values that typically work
 	rxInvert := modemCfg.Key("RXInvert").MustBool(false)
 	txInvert := modemCfg.Key("TXInvert").MustBool(true)
@@ -1410,9 +1583,7 @@ func mmdvmSettings(modemCfg *ini.Section, duplex bool) (port string, speed int, 
 	rfLevel, rfLevelErr := mmdvmRFLevel(modemCfg)
 
 	err = errors.Join(
-		protocolErr,
 		portErr,
-		speedErr,
 		txDCErr,
 		rxDCErr,
 		rfLevelErr,
@@ -1422,9 +1593,9 @@ func mmdvmSettings(modemCfg *ini.Section, duplex bool) (port string, speed int, 
 		txHangErr,
 	)
 	if err != nil {
-		return "", 0, 0, MMDVMConfig{}, err
+		return mmdvmPortSettings{}, 0, MMDVMConfig{}, err
 	}
-	return port, speed, rfLevel, MMDVMConfig{
+	return ps, rfLevel, MMDVMConfig{
 		duplex:     duplex,
 		rxInvert:   rxInvert,
 		txInvert:   txInvert,
