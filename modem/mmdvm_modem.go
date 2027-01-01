@@ -721,7 +721,12 @@ func mmdvmHWTypeFromDescription(description []byte) byte {
 func (m *MMDVM) setFrequency(rxFreq, txFreq uint32, rfLevel byte) error {
 	log.Printf("[DEBUG] setFrequency(%d, %d, RF level %d)", rxFreq, txFreq, rfLevel)
 
-	cmd := make([]byte, 13)
+	// 17 bytes, as MMDVMHost sends it to every board: MMDVM-IQ, whose
+	// SerialPort is the MMDVM firmware's, NAKs a SetFrequency without the
+	// POCSAG frequency (the last 4 bytes) with reason 4. POCSAG isn't used
+	// here, so it's the TX frequency, which the modem already accepts as in
+	// band.
+	cmd := make([]byte, 17)
 	cmd[0] = mmdvmFrameStart
 	cmd[1] = byte(len(cmd))
 	cmd[2] = mmdvmSetFrequency
@@ -740,6 +745,11 @@ func (m *MMDVM) setFrequency(rxFreq, txFreq uint32, rfLevel byte) error {
 	// MMDVM_HS firmware takes the RF power from this byte, and uses full
 	// power when it's missing. Repeater firmware ignores it.
 	cmd[12] = rfLevel
+
+	cmd[13] = byte((txFreq >> 0) & 0xFF)
+	cmd[14] = byte((txFreq >> 8) & 0xFF)
+	cmd[15] = byte((txFreq >> 16) & 0xFF)
+	cmd[16] = byte((txFreq >> 24) & 0xFF)
 
 	_, err := m.getPort().Write(cmd)
 	if err != nil {
