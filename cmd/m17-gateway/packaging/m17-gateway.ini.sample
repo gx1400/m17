@@ -76,6 +76,12 @@ NRSTPin=21
 Boot0Pin=20
 ;ZMQPort=0
 ; MMDVM-specific
+; Protocol is uart (Port and Speed above) or udp, for a modem that runs as a
+; program such as MMDVM-IQ; udp uses these, as MMDVMHost does:
+;ModemAddress=127.0.0.1
+;ModemPort=3334
+;LocalAddress=127.0.0.1
+;LocalPort=3335
 Protocol=uart
 ;RXInvert=false
 ;TXInvert=true

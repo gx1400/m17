@@ -356,7 +356,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("[ERROR] Error creating MMDVM modem: %v", err)
 		}
-		log.Printf("[INFO] Connected to MMDVM modem on %s", cfg.modemCfg.Key("Port").String())
+		log.Printf("[INFO] Connected to MMDVM modem on %s", mdm.(*modem.MMDVM).PortName())
 	case "sx1255":
 		mdm, err = modem.NewSX1255(cfg.rxFrequency, cfg.txFrequency, cfg.frequencyCorr, cfg.modemCfg, cfg.duplex)
 		if err != nil {

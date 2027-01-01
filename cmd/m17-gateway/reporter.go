@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/jancona/m17"
@@ -28,7 +29,7 @@ type reporter interface {
 type modemInfo struct {
 	ident      string
 	protocol   int    // MMDVM protocol version; 0 for other modems
-	connection string // uart; "" for the SX1255 (see modemInfo) and the dummy modem
+	connection string // uart or udp; "" for the SX1255 (see modemInfo) and the dummy modem
 	port       string
 	speed      int
 }
@@ -215,7 +216,19 @@ func (c config) reporter() reporter {
 func (c config) modemInfo(mdm modem.Modem) modemInfo {
 	mi := modemInfo{ident: mdm.Ident()}
 	switch c.modemType {
-	case "cc1200", "cc1200v2", "mmdvm":
+	case "mmdvm":
+		if c.modemCfg.Key("Protocol").String() == "udp" {
+			// As MMDVMHost reports a UDP modem: connection "udp", the
+			// modem's address as the port.
+			mi.connection = "udp"
+			mi.port = net.JoinHostPort(c.modemCfg.Key("ModemAddress").MustString("127.0.0.1"),
+				c.modemCfg.Key("ModemPort").String())
+			break
+		}
+		mi.connection = "uart"
+		mi.port = c.modemCfg.Key("Port").String()
+		mi.speed = c.modemCfg.Key("Speed").MustInt(0)
+	case "cc1200", "cc1200v2":
 		mi.connection = "uart"
 		mi.port = c.modemCfg.Key("Port").String()
 		mi.speed = c.modemCfg.Key("Speed").MustInt(0)
